@@ -313,12 +313,14 @@ export interface NodeDiff extends DiffResult {
 
 export interface GroupCredential {
   id: string;
+  name?: string | null;
   username: string;
   has_password: boolean;
 }
 
 export interface GroupCredentialInput {
   id?: string;
+  name?: string | null;
   username: string;
   password?: string | null;
 }

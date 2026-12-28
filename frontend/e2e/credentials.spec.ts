@@ -94,8 +94,8 @@ const groupFixture = {
   has_password: true,
   credential_count: 2,
   credentials: [
-    { id: "cred-1", username: "primary", has_password: true },
-    { id: "cred-2", username: "backup", has_password: true },
+    { id: "cred-1", name: "Principal", username: "primary", has_password: true },
+    { id: "cred-2", name: "Respaldo", username: "backup", has_password: true },
   ],
   has_enable: false,
   vars: {},
@@ -106,8 +106,8 @@ const groupFixture = {
       has_enable: false,
       credential_count: 2,
       credentials: [
-        { id: "model-1", username: "ios-primary", has_password: true },
-        { id: "model-2", username: "ios-backup", has_password: true },
+        { id: "model-1", name: "IOS principal", username: "ios-primary", has_password: true },
+        { id: "model-2", name: "IOS respaldo", username: "ios-backup", has_password: true },
       ],
       vars: {},
     },
@@ -366,6 +366,7 @@ test("group edit reorders and submits multiple credentials per group and model",
 
   const groupCredentials = dialog.getByRole("group", { name: "Credenciales compartidas" });
   const overrideCredentials = dialog.getByRole("group", { name: "Credenciales por modelo 1" });
+  await expect(groupCredentials.getByLabel("Nombre / comentario 1", { exact: true })).toHaveValue("Principal");
   await expect(groupCredentials.getByLabel("Usuario 1", { exact: true })).toHaveValue("primary");
   await expect(groupCredentials.getByLabel("Usuario 2", { exact: true })).toHaveValue("backup");
   await expect(groupCredentials.getByLabel("Contraseña 1", { exact: true })).toHaveAttribute(
@@ -376,6 +377,7 @@ test("group edit reorders and submits multiple credentials per group and model",
   await expect(overrideCredentials.getByLabel("Usuario 2", { exact: true })).toHaveValue("ios-backup");
 
   await groupCredentials.getByRole("button", { name: "Bajar credencial" }).first().click();
+  await expect(groupCredentials.getByLabel("Nombre / comentario 1", { exact: true })).toHaveValue("Respaldo");
   await expect(groupCredentials.getByLabel("Usuario 1", { exact: true })).toHaveValue("backup");
   await expect(groupCredentials.getByLabel("Usuario 2", { exact: true })).toHaveValue("primary");
 
@@ -385,6 +387,7 @@ test("group edit reorders and submits multiple credentials per group and model",
 
   await groupCredentials.getByLabel("Contraseña 2", { exact: true }).fill("NewPrimaryPass9!");
   await groupCredentials.getByRole("button", { name: "Añadir usuario/contraseña" }).click();
+  await groupCredentials.getByLabel("Nombre / comentario 3", { exact: true }).fill("Tercera");
   await groupCredentials.getByLabel("Usuario 3", { exact: true }).fill("third");
   await groupCredentials.getByLabel("Contraseña 3", { exact: true }).fill("ThirdPassword9!");
 
@@ -397,17 +400,17 @@ test("group edit reorders and submits multiple credentials per group and model",
   await expect(dialog).toHaveCount(0);
   expect(payload).toMatchObject({
     credentials: [
-      { id: "cred-2", username: "backup" },
-      { id: "cred-1", username: "primary", password: "NewPrimaryPass9!" },
-      { username: "third", password: "ThirdPassword9!" },
+      { id: "cred-2", name: "Respaldo", username: "backup" },
+      { id: "cred-1", name: "Principal", username: "primary", password: "NewPrimaryPass9!" },
+      { name: "Tercera", username: "third", password: "ThirdPassword9!" },
     ],
     enable: "GroupEnable9!",
     clear_enable: false,
     models: {
       ios: {
         credentials: [
-          { id: "model-2", username: "ios-backup" },
-          { id: "model-1", username: "ios-primary" },
+          { id: "model-2", name: "IOS respaldo", username: "ios-backup" },
+          { id: "model-1", name: "IOS principal", username: "ios-primary" },
         ],
         enable: "OverrideEnable9!",
         clear_enable: false,

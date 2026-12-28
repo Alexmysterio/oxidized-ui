@@ -39,6 +39,43 @@ def test_latest_error_matches_job_and_ignores_other_nodes(monkeypatch) -> None:
     assert result["at"] == "2026-10-22T18:15:51.000Z"
 
 
+def test_latest_error_handles_shortened_thread_names_and_file_info() -> None:
+    lines = [
+        SimpleNamespace(
+            timestamp="2026-10-22T18:15:51Z",
+            text="W [16:Job 'very-long-node-name-that-gets-cut-off' node.rb:72] Oxidized::Node -- "
+            "10.255.4.1 raised Net::SSH::AuthenticationFailed with msg "
+            '"Authentication failed for user backup@10.255.4.1"',
+        )
+    ]
+    result = node_error_service.latest_error_from_lines(
+        lines, SimpleNamespace(name="very-long-node-name-that-gets-cut-off-extra", address="10.255.4.1")
+    )
+    assert result is not None
+    assert result["code"] == "node.auth_failed"
+
+
+def test_auth_error_finds_auth_failure_before_a_telnet_timeout() -> None:
+    lines = [
+        SimpleNamespace(
+            timestamp="2026-10-22T18:15:51Z",
+            text="W [16:Job 'node-1'] Oxidized::Node -- 10.0.0.1 raised Net::SSH::AuthenticationFailed "
+            'with msg "Authentication failed for user primary@10.0.0.1"',
+        ),
+        SimpleNamespace(
+            timestamp="2026-10-22T18:15:55Z",
+            text="W [16:Job 'node-1'] Oxidized::Node -- 10.0.0.1 raised Timeout::Error "
+            'with msg "timed out waiting for prompt"',
+        ),
+    ]
+    result = node_error_service.auth_error_from_lines(
+        lines, SimpleNamespace(name="node-1", address="10.0.0.1")
+    )
+    assert result is not None
+    assert result["code"] == "node.auth_failed"
+    assert result["params"] == {"user": "primary"}
+
+
 def test_latest_error_includes_the_oxidized_crash_backtrace(monkeypatch, tmp_path) -> None:
     crash_dir = tmp_path / "crashes"
     crash_dir.mkdir()

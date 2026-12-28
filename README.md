@@ -508,11 +508,12 @@ services:
   detail shows effective connection values and where each one comes from: node,
   group model, group, model, or global configuration. The configuration tab warns
   about empty, truncated or command-error output.
-- **Groups:** share one or several ordered username/password pairs, including
-  per-model overrides. Credentials are tried in order; when Oxidized reports an
-  authentication failure the console moves that node to the next pair, reloads
-  the source and requeues it. The working pair is remembered per node until the
-  list changes or all pairs fail.
+- **Groups:** share one or several ordered username/password pairs, each with an
+  optional name/comment, including per-model overrides. Credentials are tried in
+  order; when Oxidized reports an authentication failure (including when a later
+  input such as telnet fails with another error in the same run) the console
+  moves that node to the next pair, reloads the source and requeues it. The
+  working pair is remembered per node until the list changes or all pairs fail.
 - **Sites:** grouped inventory, site coordinates, owner/contact/notes, last review,
   per-site backup and an OpenStreetMap map whose popup lists every node.
 - **Configuration:** validate YAML, preflight, diff, apply, health check, and
@@ -966,15 +967,18 @@ window are skipped.
 
 ### Group credential fallback
 
-Groups can define an ordered list of username/password pairs (and model
-overrides can define their own list). The active pair is served to Oxidized per
-node. If a backup fails with an authentication error, the console selects the
-next pair for that node, records `node.credential_rotated` in the audit log,
-reloads Oxidized and queues the node again. **Test connection** tries the same
-ordered list. When every pair has failed, the node returns to the first pair for
-the next scheduled run instead of looping immediately. Changing or reordering a
-group's list resets the remembered index. The fallback is driven from Oxidized's
-authentication failure logs, so keep container log access enabled.
+Groups can define an ordered list of username/password pairs with optional
+name/comment labels (and model overrides can define their own list). The active
+pair is served to Oxidized per node. If a backup fails with an authentication
+error, the console selects the next pair for that node, records
+`node.credential_rotated` in the audit log, reloads Oxidized and queues the node
+again. Detection looks for an authentication failure within the current run even
+if a later input (for example telnet) logs a different error afterwards.
+**Test connection** tries the same ordered list. When every pair has failed, the
+node returns to the first pair for the next scheduled run instead of looping
+immediately. Changing or reordering a group's list resets the remembered index.
+The fallback is driven from Oxidized's authentication failure logs, so keep
+container log access enabled.
 
 ---
 

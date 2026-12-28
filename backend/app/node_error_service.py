@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -12,14 +12,20 @@ from .docker_api import client_for
 from .models import Node
 from .settings import settings
 
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 JOB_ERROR_RE = re.compile(
-    r"Job '(?P<job>[^']+)'\]\s+Oxidized::Node -- (?P<address>\S+) raised "
-    r"(?P<class>[\w:]+) with msg \"(?P<message>.*)\""
+    r"Oxidized::Node\s+--\s+(?P<address>\S+)\s+raised\s+(?P<class>[\w:]+)"
+    r"(?:\s+with msg\s+\"(?P<message>.*)\")?"
+)
+JOB_NAME_RE = re.compile(r"Job '(?P<job>[^'\]]*)")
+LEADING_TIMESTAMP_RE = re.compile(
+    r"^(?P<ts>\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)"
 )
 AUTH_USER_RE = re.compile(r"for user ([^@\s]+)@")
 CRASH_HEADER_RE = re.compile(r"^(?P<message>.*?)\s*\[(?P<class>[\w:]+)\]$")
 MAX_CRASH_BYTES = 200_000
 MAX_BACKTRACE_LINES = 40
+AUTH_ERROR_WINDOW_SECONDS = 300
 
 
 def _classify(error_class: str, message: str) -> tuple[str, dict[str, str]]:
@@ -107,22 +113,109 @@ def _crash_detail(db: Session, node: Node) -> dict[str, Any] | None:
     return _read_crash(existing[0][1])
 
 
-def latest_error_from_lines(lines: list[Any], node: Any) -> dict[str, Any] | None:
+def _line_time(line: Any, text: str) -> datetime | None:
+    raw = getattr(line, "timestamp", None)
+    if not raw:
+        match = LEADING_TIMESTAMP_RE.match(text.strip())
+        raw = match.group("ts") if match else None
+    if not raw:
+        return None
+    value = str(raw).strip()
+    if value.endswith(" UTC"):
+        value = value[:-4] + "+00:00"
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
+    if len(value) > 10 and value[10] == " ":
+        value = value[:10] + "T" + value[11:]
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _line_matches_node(job: str | None, address: str, node: Any) -> bool:
+    node_address = getattr(node, "address", None)
+    if node_address and address == node_address:
+        return True
+    if not job:
+        return False
+    node_name = str(getattr(node, "name", "") or "")
+    if job == node_name:
+        return True
+    # SemanticLogger shortens thread names to 30 characters, which can cut
+    # "Job 'long-node-name'" before the closing quote.
+    return len(job) >= 8 and node_name.startswith(job)
+
+
+def _parse_error_line(line: Any, node: Any) -> tuple[dict[str, Any], datetime | None] | None:
+    raw_text = str(getattr(line, "text", "") or "")
+    text = ANSI_ESCAPE_RE.sub("", raw_text)
+    match = JOB_ERROR_RE.search(text)
+    if match is None:
+        return None
+    job_match = JOB_NAME_RE.search(text)
+    job = job_match.group("job").strip() if job_match else None
+    address = match.group("address")
+    if not _line_matches_node(job, address, node):
+        return None
+    error_class = match.group("class")
+    message = match.group("message") or ""
+    code, params = _classify(error_class, message)
+    raw_time = getattr(line, "timestamp", None)
+    if not raw_time:
+        leading = LEADING_TIMESTAMP_RE.match(text.strip())
+        raw_time = leading.group("ts") if leading else None
+    result = {
+        "code": code,
+        "params": params,
+        "error_class": error_class,
+        "at": _timestamp(str(raw_time)) if raw_time else None,
+        "crash": None,
+        "message": message,
+    }
+    return result, _line_time(line, text)
+
+
+def _node_errors(lines: list[Any], node: Any, limit: int = 250) -> list[tuple[dict[str, Any], datetime | None]]:
+    result: list[tuple[dict[str, Any], datetime | None]] = []
     for line in reversed(lines):
-        match = JOB_ERROR_RE.search(line.text)
-        if match is None:
+        parsed = _parse_error_line(line, node)
+        if parsed is None:
             continue
-        if match.group("job") != node.name and match.group("address") != node.address:
-            continue
-        code, params = _classify(match.group("class"), match.group("message"))
-        return {
-            "code": code,
-            "params": params,
-            "error_class": match.group("class"),
-            "at": _timestamp(line.timestamp),
-            "crash": None,
-            "message": match.group("message"),
-        }
+        result.append(parsed)
+        if len(result) >= limit:
+            break
+    return result
+
+
+def latest_error_from_lines(lines: list[Any], node: Any) -> dict[str, Any] | None:
+    errors = _node_errors(lines, node, limit=1)
+    return errors[0][0] if errors else None
+
+
+def auth_error_from_lines(
+    lines: list[Any],
+    node: Any,
+    *,
+    window_seconds: int = AUTH_ERROR_WINDOW_SECONDS,
+) -> dict[str, Any] | None:
+    errors = _node_errors(lines, node)
+    if not errors:
+        return None
+    latest_time = errors[0][1]
+    if latest_time is None:
+        for result, _when in errors[:10]:
+            if result["code"] == "node.auth_failed":
+                return result
+        return None
+    for result, when in errors:
+        if when is not None and (latest_time - when).total_seconds() > window_seconds:
+            break
+        if result["code"] == "node.auth_failed":
+            return result
     return None
 
 

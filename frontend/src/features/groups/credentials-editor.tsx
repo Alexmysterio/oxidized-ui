@@ -10,6 +10,7 @@ import type { GroupCredential, GroupCredentialInput } from "@/types/api";
 export interface CredentialRow {
   key: string;
   id?: string;
+  name: string;
   username: string;
   password: string;
   hasPassword: boolean;
@@ -17,11 +18,14 @@ export interface CredentialRow {
 
 let credentialKey = 0;
 
-export function newCredentialRow(options: { id?: string; username?: string; hasPassword?: boolean } = {}): CredentialRow {
+export function newCredentialRow(
+  options: { id?: string; name?: string; username?: string; hasPassword?: boolean } = {},
+): CredentialRow {
   credentialKey += 1;
   return {
     key: `credential-${credentialKey}`,
     id: options.id,
+    name: options.name ?? "",
     username: options.username ?? "",
     password: "",
     hasPassword: Boolean(options.hasPassword),
@@ -36,6 +40,7 @@ export function credentialRowsFromApi(
     return credentials.map((item) =>
       newCredentialRow({
         id: item.id,
+        name: item.name ?? "",
         username: item.username,
         hasPassword: item.has_password,
       }),
@@ -61,6 +66,7 @@ export function credentialsPayload(rows: CredentialRow[]): GroupCredentialInput[
     if (!username || (!row.password && !row.hasPassword)) return null;
     result.push({
       ...(row.id ? { id: row.id } : {}),
+      name: row.name.trim() || null,
       username,
       ...(row.password ? { password: row.password } : {}),
     });
@@ -114,6 +120,7 @@ export function CredentialsEditor({
       ) : (
         <div className="space-y-2">
           {rows.map((row, index) => {
+            const nameId = `${idPrefix}-name-${row.key}`;
             const usernameId = `${idPrefix}-username-${row.key}`;
             const passwordId = `${idPrefix}-password-${row.key}`;
             return (
@@ -156,6 +163,17 @@ export function CredentialsEditor({
                   </div>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1 sm:col-span-2">
+                    <Label htmlFor={nameId}>{t("groups.credentialName", { index: index + 1 })}</Label>
+                    <Input
+                      id={nameId}
+                      value={row.name}
+                      onChange={(event) => updateRow(row.key, { name: event.target.value })}
+                      placeholder={t("groups.credentialNamePlaceholder")}
+                      autoComplete="off"
+                      className="h-8"
+                    />
+                  </div>
                   <div className="space-y-1">
                     <Label htmlFor={usernameId}>{t("groups.credentialUsername", { index: index + 1 })}</Label>
                     <Input

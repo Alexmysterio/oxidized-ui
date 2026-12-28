@@ -46,8 +46,8 @@ def _create_group_with_fallback(admin) -> tuple[str, str]:
         json={
             "name": "core",
             "credentials": [
-                {"username": "primary", "password": "primary-pass"},
-                {"username": "backup", "password": "backup-pass"},
+                {"name": "Principal", "username": "primary", "password": "primary-pass"},
+                {"name": "Respaldo", "username": "backup", "password": "backup-pass"},
             ],
             "vars": {},
         },
@@ -71,12 +71,14 @@ def test_group_multiple_credentials_crud_reorder_and_redaction(client: TestClien
     assert listed["username"] == "primary"
     assert listed["credential_count"] == 2
     assert [item["username"] for item in listed["credentials"]] == ["primary", "backup"]
+    assert [item["name"] for item in listed["credentials"]] == ["Principal", "Respaldo"]
     assert all(item["has_password"] for item in listed["credentials"])
     assert "primary-pass" not in admin.get("/api/groups").text
     assert "backup-pass" not in admin.get("/api/groups").text
 
     stored = _draft_group()
     assert [item["username"] for item in stored["credentials"]] == ["primary", "backup"]
+    assert [item["name"] for item in stored["credentials"]] == ["Principal", "Respaldo"]
     assert [item["password"] for item in stored["credentials"]] == ["primary-pass", "backup-pass"]
     assert stored["username"] == "primary"
     assert stored["password"] == "primary-pass"
@@ -97,6 +99,7 @@ def test_group_multiple_credentials_crud_reorder_and_redaction(client: TestClien
     assert group["username"] == "backup-renamed"
     assert "new-primary-pass" not in reordered.text
     stored = _draft_group()
+    assert [item.get("name") for item in stored["credentials"]] == ["Respaldo", "Principal", None]
     assert [item["password"] for item in stored["credentials"]] == [
         "backup-pass",
         "new-primary-pass",
@@ -141,7 +144,7 @@ def test_group_legacy_single_credential_can_be_edited_as_list(client: TestClient
     )
     assert created.status_code == 201, created.text
     group = created.json()["group"]
-    assert group["credentials"] == [{"id": "legacy", "username": "old-user", "has_password": True}]
+    assert group["credentials"] == [{"id": "legacy", "name": "", "username": "old-user", "has_password": True}]
 
     updated = admin.patch(
         "/api/groups/legacy",
@@ -165,12 +168,12 @@ def test_group_model_override_supports_multiple_credentials(client: TestClient, 
         "/api/groups",
         json={
             "name": "models",
-            "credentials": [{"username": "shared", "password": "shared-pass"}],
+            "credentials": [{"name": "Shared", "username": "shared", "password": "shared-pass"}],
             "models": {
                 "ios": {
                     "credentials": [
-                        {"username": "ios-primary", "password": "ios-pass-1"},
-                        {"username": "ios-backup", "password": "ios-pass-2"},
+                        {"name": "IOS primary", "username": "ios-primary", "password": "ios-pass-1"},
+                        {"name": "IOS backup", "username": "ios-backup", "password": "ios-pass-2"},
                     ]
                 }
             },
@@ -179,7 +182,9 @@ def test_group_model_override_supports_multiple_credentials(client: TestClient, 
     assert created.status_code == 201, created.text
     group = created.json()["group"]
     assert [item["username"] for item in group["models"]["ios"]["credentials"]] == ["ios-primary", "ios-backup"]
+    assert [item["name"] for item in group["models"]["ios"]["credentials"]] == ["IOS primary", "IOS backup"]
     stored = _draft_group("models")["models"]["ios"]
+    assert [item["name"] for item in stored["credentials"]] == ["IOS primary", "IOS backup"]
     assert [item["password"] for item in stored["credentials"]] == ["ios-pass-1", "ios-pass-2"]
     assert stored["username"] == "ios-primary"
     assert stored["password"] == "ios-pass-1"
@@ -280,7 +285,18 @@ def test_credential_fallback_rotates_retries_and_exhausts(client: TestClient, ad
     fake_clients.oxidized.next_calls.clear()
 
     first_failure = datetime(2026, 12, 28, 10, 0, tzinfo=UTC)
-    fake_clients.docker.lines = [_auth_log_line("primary", "2026-12-28T10:00:00Z")]
+    fake_clients.docker.lines = [
+        _auth_log_line("primary", "2026-12-28T10:00:00Z"),
+        LogLine(
+            timestamp="2026-12-28T10:00:01Z",
+            stream="stdout",
+            level="warn",
+            text=(
+                "W [16:Job 'node-fallback' node.rb:72] Oxidized::Node -- 10.20.0.11 raised "
+                'Timeout::Error with msg "timed out waiting for prompt"'
+            ),
+        ),
+    ]
     with SessionLocal() as db:
         assert credential_service.process_credential_fallbacks(db, [_live_node("fail", first_failure)]) == 1
         state = db.get(NodeCredentialState, node_id)
@@ -292,6 +308,7 @@ def test_credential_fallback_rotates_retries_and_exhausts(client: TestClient, ad
         assert audit is not None
         assert audit.action_params["to_index"] == 2
         assert audit.action_params["username"] == "backup"
+        assert audit.action_params["credential_name"] == "Respaldo"
     assert fake_clients.oxidized.reload_calls == 1
     assert fake_clients.oxidized.next_calls == ["node-fallback"]
 

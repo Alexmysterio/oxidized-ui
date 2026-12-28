@@ -52,6 +52,7 @@ class CredentialConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str | None = Field(default=None, max_length=64)
+    name: str | None = Field(default=None, max_length=128)
     username: str = Field(min_length=1, max_length=128)
     password: str = Field(min_length=1, max_length=512)
 
@@ -275,13 +276,14 @@ def _normalize_scope_credentials(scope: dict[str, Any]) -> None:
     if not raw:
         scope.pop("credentials", None)
         return
-    entries: list[dict[str, str]] = []
+    entries: list[dict[str, Any]] = []
     seen: set[str] = set()
     for index, item in enumerate(raw):
         if not isinstance(item, dict):
             continue
         username = str(item.get("username") or "")
         password = str(item.get("password") or "")
+        name = str(item.get("name") or "").strip()
         cred_id = str(item.get("id") or "")
         if not cred_id:
             digest = hashlib.sha256(f"{username}\0{password}\0{index}".encode()).hexdigest()[:12]
@@ -289,7 +291,10 @@ def _normalize_scope_credentials(scope: dict[str, Any]) -> None:
         while cred_id in seen:
             cred_id = f"{cred_id}_"
         seen.add(cred_id)
-        entries.append({"id": cred_id, "username": username, "password": password})
+        entry: dict[str, Any] = {"id": cred_id, "username": username, "password": password}
+        if name:
+            entry["name"] = name
+        entries.append(entry)
     if not entries:
         scope.pop("credentials", None)
         return
@@ -525,13 +530,15 @@ def scope_credential_entries(scope: dict[str, Any] | None) -> list[dict[str, Any
             password = item.get("password")
             if not username or password in (None, ""):
                 continue
-            entries.append(
-                {
-                    "id": str(item.get("id") or f"cred_{index}"),
-                    "username": username,
-                    "password": str(password),
-                }
-            )
+            entry = {
+                "id": str(item.get("id") or f"cred_{index}"),
+                "username": username,
+                "password": str(password),
+            }
+            name = str(item.get("name") or "").strip()
+            if name:
+                entry["name"] = name
+            entries.append(entry)
         return entries
     username = scope.get("username")
     password = scope.get("password")
@@ -542,7 +549,12 @@ def scope_credential_entries(scope: dict[str, Any] | None) -> list[dict[str, Any
 
 def _redact_scope_credentials(scope: dict[str, Any]) -> list[dict[str, Any]]:
     return [
-        {"id": entry["id"], "username": entry["username"], "has_password": True}
+        {
+            "id": entry["id"],
+            "name": entry.get("name") or "",
+            "username": entry["username"],
+            "has_password": bool(entry.get("password")),
+        }
         for entry in scope_credential_entries(scope)
     ]
 
@@ -574,6 +586,10 @@ def _resolve_credentials_patch(
         cred_id = item.get("id")
         username = str(item.get("username") or "").strip()
         password = item.get("password")
+        if "name" in item:
+            name = str(item.get("name") or "").strip() or None
+        else:
+            name = None
         if not username:
             raise AppError("group.invalid_credentials", params={"reason": "username_required"})
         if cred_id:
@@ -587,11 +603,26 @@ def _resolve_credentials_patch(
             resolved_password = str(password) if password not in (None, "") else existing.get("password")
             if resolved_password in (None, ""):
                 raise AppError("group.invalid_credentials", params={"reason": "password_required"})
-            result.append({"id": existing["id"], "username": username, "password": str(resolved_password)})
+            resolved_name = name if "name" in item else existing.get("name")
+            entry: dict[str, str] = {
+                "id": existing["id"],
+                "username": username,
+                "password": str(resolved_password),
+            }
+            if resolved_name:
+                entry["name"] = str(resolved_name)
+            result.append(entry)
             continue
         if password in (None, ""):
             raise AppError("group.invalid_credentials", params={"reason": "password_required"})
-        result.append({"id": _new_credential_id(used_ids), "username": username, "password": str(password)})
+        entry = {
+            "id": _new_credential_id(used_ids),
+            "username": username,
+            "password": str(password),
+        }
+        if name:
+            entry["name"] = name
+        result.append(entry)
     return result
 
 

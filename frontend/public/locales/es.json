@@ -524,6 +524,8 @@
     "credentialsHelp": "Se prueban en orden hasta que una funcione. Usa las flechas para cambiar el orden de prioridad.",
     "addCredential": "Añadir usuario/contraseña",
     "noCredentials": "Sin credenciales compartidas.",
+    "credentialName": "Nombre / comentario {{index}}",
+    "credentialNamePlaceholder": "Ej. Cuenta principal, cuenta de respaldo…",
     "credentialUsername": "Usuario {{index}}",
     "credentialPassword": "Contraseña {{index}}",
     "credentialKeepPlaceholder": "Dejar vacío para mantener la actual",

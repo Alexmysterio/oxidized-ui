@@ -524,6 +524,8 @@
     "credentialsHelp": "Tried in order until one works. Use the arrows to change priority order.",
     "addCredential": "Add username/password",
     "noCredentials": "No shared credentials.",
+    "credentialName": "Name / comment {{index}}",
+    "credentialNamePlaceholder": "E.g. Primary account, backup account…",
     "credentialUsername": "Username {{index}}",
     "credentialPassword": "Password {{index}}",
     "credentialKeepPlaceholder": "Leave blank to keep the current one",

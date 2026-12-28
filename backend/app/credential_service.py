@@ -225,7 +225,7 @@ def process_credential_fallbacks(
 
     if log_lines is None:
         try:
-            log_lines = node_error_service.client_for(db).log_snapshot(tail=5000)
+            log_lines = node_error_service.client_for(db).log_snapshot(tail=20000)
         except AppError:
             logger.warning("Credential fallback skipped: Oxidized logs unavailable")
             if changed:
@@ -240,8 +240,8 @@ def process_credential_fallbacks(
         state.last_failure_key = event_key
         state.updated_at = utcnow()
         changed = True
-        error = node_error_service.latest_error_from_lines(log_lines, node)
-        if error is None or error.get("code") != "node.auth_failed":
+        error = node_error_service.auth_error_from_lines(log_lines, node)
+        if error is None:
             continue
         current = int(state.active_index or 0)
         if current + 1 < len(scope.entries):
@@ -250,6 +250,13 @@ def process_credential_fallbacks(
             state.exhausted = False
             reload_needed = True
             rotations.append((node, scope, current, next_index, scope.entries[next_index]))
+            logger.info(
+                "Rotating credentials for node %s (%s): %s -> %s",
+                node.name,
+                node.group_name,
+                current + 1,
+                next_index + 1,
+            )
             add_audit(
                 db,
                 actor=None,
@@ -262,6 +269,7 @@ def process_credential_fallbacks(
                     "to_index": next_index + 1,
                     "count": len(scope.entries),
                     "username": scope.entries[next_index]["username"],
+                    "credential_name": scope.entries[next_index].get("name"),
                 },
                 target_type="node",
                 target_id=node.id,
