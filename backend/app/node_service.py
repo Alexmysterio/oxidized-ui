@@ -27,7 +27,7 @@ from .geo import (
     LONGITUDE_TAG_KEYS,
 )
 from .models import Job as JobModel
-from .models import Node, NodeStatusCache, SiteLocation
+from .models import Node, NodeCredentialState, NodeStatusCache, SiteLocation
 from .node_effective_service import effective_node_settings
 from .node_error_service import latest_error
 from .oxidized import client_for as oxidized_client_for
@@ -695,11 +695,16 @@ def bulk_action(
 
 
 def node_source_payload(db: Session) -> list[dict[str, Any]]:
+    from .credential_service import active_credential
+
     config = applied_config(db)
+    groups = config.get("groups") if isinstance(config, dict) else None
+    groups = groups if isinstance(groups, dict) else {}
     default_input = ""
     input_cfg = config.get("input") if isinstance(config, dict) else None
     if isinstance(input_cfg, dict):
         default_input = str(input_cfg.get("default") or "")
+    credential_states = {state.node_id: state for state in db.scalars(select(NodeCredentialState)).all()}
     result: list[dict[str, Any]] = []
     for node in db.scalars(select(Node)).all():
         payload: dict[str, Any] = {
@@ -717,6 +722,19 @@ def node_source_payload(db: Session) -> list[dict[str, Any]]:
         password = decrypt_optional(node.password_ciphertext)
         if password:
             payload["password"] = password
+        if not node.username and not password:
+            selected = active_credential(
+                db,
+                node,
+                config,
+                groups,
+                state=credential_states.get(node.id),
+            )
+            if selected is not None:
+                scope, entry, _index = selected
+                if len(scope.entries) > 1:
+                    payload["username"] = entry["username"]
+                    payload["password"] = entry["password"]
         enable = decrypt_optional(node.enable_ciphertext)
         vars_ = node_vars(node)
         vars_ = dict(vars_) if isinstance(vars_, dict) else {}

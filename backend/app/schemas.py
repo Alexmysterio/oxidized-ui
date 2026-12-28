@@ -472,10 +472,17 @@ class NodeBulkRequest(StrictModel):
         return validate_group_name(value) if value else None
 
 
+class GroupCredentialWrite(StrictModel):
+    id: str | None = Field(default=None, max_length=64)
+    username: str = Field(min_length=1, max_length=128)
+    password: str | None = Field(default=None, max_length=512)
+
+
 class GroupModelWrite(StrictModel):
     username: str | None = Field(default=None, max_length=128)
     password: str | None = Field(default=None, max_length=512)
     clear_password: bool = False
+    credentials: list[GroupCredentialWrite] = Field(default_factory=list, max_length=20)
     enable: str | None = Field(default=None, max_length=512)
     clear_enable: bool = False
     vars: dict[str, Any] = Field(default_factory=dict)
@@ -486,6 +493,7 @@ class GroupWrite(StrictModel):
     username: str | None = Field(default=None, max_length=128)
     password: str | None = Field(default=None, max_length=512)
     clear_password: bool = False
+    credentials: list[GroupCredentialWrite] = Field(default_factory=list, max_length=20)
     enable: str | None = Field(default=None, max_length=512)
     clear_enable: bool = False
     vars: dict[str, Any] = Field(default_factory=dict)

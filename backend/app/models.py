@@ -202,6 +202,17 @@ class NodeStatusCache(Base):
     raw_last_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class NodeCredentialState(Base):
+    __tablename__ = "node_credential_state"
+
+    node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id", ondelete="CASCADE"), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    active_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    exhausted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_failure_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    updated_at: Mapped[Any] = mapped_column(UTCDateTime, nullable=False, default=utcnow, onupdate=utcnow)
+
+
 class Job(Base):
     __tablename__ = "jobs"
     __table_args__ = (

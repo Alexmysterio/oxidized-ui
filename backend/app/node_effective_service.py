@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from sqlalchemy.orm import Session
 
 from .config_service import applied_config
+from .credential_service import active_credential
 from .crypto import decrypt_optional
 from .models import Node
 from .serializers import node_vars
@@ -180,6 +182,24 @@ def effective_node_settings(db: Session, node: Node) -> dict[str, Any]:
         node_enable = decrypt_optional(node.enable_ciphertext)
     except Exception:  # noqa: BLE001 - a damaged secret must not hide the rest
         node_enable = None
+    if not node.username and not node_password:
+        selected = active_credential(db, node, config, groups)
+        if selected is not None:
+            scope, entry, _index = selected
+            if len(scope.entries) > 1:
+                groups = copy.deepcopy(groups)
+                if scope.source == "group_model":
+                    group = groups.get(node.group_name)
+                    if isinstance(group, dict):
+                        models = group.get("models")
+                        if isinstance(models, dict) and isinstance(models.get(node.model), dict):
+                            models[node.model]["username"] = entry["username"]
+                            models[node.model]["password"] = entry["password"]
+                elif scope.source == "group":
+                    group = groups.get(node.group_name)
+                    if isinstance(group, dict):
+                        group["username"] = entry["username"]
+                        group["password"] = entry["password"]
     return effective_settings(
         node,
         config=config,

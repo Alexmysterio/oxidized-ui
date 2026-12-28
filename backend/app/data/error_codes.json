@@ -68,6 +68,7 @@
   "docker.unavailable": 503,
   "group.duplicate_name": 409,
   "group.in_use": 409,
+  "group.invalid_credentials": 422,
   "group.invalid_name": 422,
   "group.name_immutable": 422,
   "group.not_found": 404,

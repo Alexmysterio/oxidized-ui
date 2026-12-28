@@ -91,9 +91,6 @@ export function groupSchema(t: TFunction) {
       .min(1, t("validation.required"))
       .max(128, t("validation.groupNameFormat"))
       .regex(GROUP_NAME_PATTERN, t("validation.groupNameFormat")),
-    username: z.string().trim().max(128).optional(),
-    password: z.string().max(512).optional(),
-    enable: z.string().max(512).optional(),
   });
 }
 

@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import re
+import secrets
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -47,11 +48,20 @@ class MapEntry(BaseModel):
         return self
 
 
+class CredentialConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str | None = Field(default=None, max_length=64)
+    username: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=512)
+
+
 class ScopeConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     username: str | None = Field(default=None, max_length=128)
     password: str | None = Field(default=None, max_length=512)
+    credentials: list[CredentialConfig] = Field(default_factory=list, max_length=20)
     vars: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -60,6 +70,7 @@ class GroupConfig(BaseModel):
 
     username: str | None = Field(default=None, max_length=128)
     password: str | None = Field(default=None, max_length=512)
+    credentials: list[CredentialConfig] = Field(default_factory=list, max_length=20)
     vars: dict[str, Any] = Field(default_factory=dict)
     models: dict[str, ScopeConfig] = Field(default_factory=dict)
 
@@ -250,8 +261,58 @@ def validate_config(raw: dict[str, Any]) -> dict[str, Any]:
     # extras and explicitly-set None values survive; defaults for omitted fields
     # are supplied by the catalog/renderer, not silently written to the file.
     normalized = model.model_dump(exclude_unset=True, mode="json", by_alias=True)
+    _normalize_credentials_config(normalized)
     _validate_semantics(normalized)
     return normalized
+
+
+def _normalize_scope_credentials(scope: dict[str, Any]) -> None:
+    if not isinstance(scope, dict):
+        return
+    raw = scope.get("credentials")
+    if not isinstance(raw, list):
+        return
+    if not raw:
+        scope.pop("credentials", None)
+        return
+    entries: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            continue
+        username = str(item.get("username") or "")
+        password = str(item.get("password") or "")
+        cred_id = str(item.get("id") or "")
+        if not cred_id:
+            digest = hashlib.sha256(f"{username}\0{password}\0{index}".encode()).hexdigest()[:12]
+            cred_id = f"cred_{digest}"
+        while cred_id in seen:
+            cred_id = f"{cred_id}_"
+        seen.add(cred_id)
+        entries.append({"id": cred_id, "username": username, "password": password})
+    if not entries:
+        scope.pop("credentials", None)
+        return
+    scope["credentials"] = entries
+    # Keep the legacy single-credential fields mirrored to the first entry so
+    # Oxidized and older clients remain compatible.
+    scope["username"] = entries[0]["username"]
+    scope["password"] = entries[0]["password"]
+
+
+def _normalize_credentials_config(config: dict[str, Any]) -> None:
+    for group in (config.get("groups") or {}).values():
+        if not isinstance(group, dict):
+            continue
+        _normalize_scope_credentials(group)
+        models = group.get("models")
+        if isinstance(models, dict):
+            for scope in models.values():
+                _normalize_scope_credentials(scope)
+    models = config.get("models")
+    if isinstance(models, dict):
+        for scope in models.values():
+            _normalize_scope_credentials(scope)
 
 
 def _pydantic_fields(exc: Exception) -> list[dict[str, Any]]:
@@ -446,6 +507,127 @@ def group_secret_state(group: dict[str, Any]) -> tuple[bool, bool]:
     return bool(group.get("password")), bool(isinstance(vars_, dict) and vars_.get("enable"))
 
 
+def scope_credential_entries(scope: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Return ordered credentials for a group/group-model/global-model scope.
+
+    Explicit ``credentials`` lists are authoritative; legacy groups without the
+    list fall back to a synthetic single entry based on username/password.
+    """
+    if not isinstance(scope, dict):
+        return []
+    raw = scope.get("credentials")
+    if isinstance(raw, list):
+        entries: list[dict[str, Any]] = []
+        for index, item in enumerate(raw):
+            if not isinstance(item, dict):
+                continue
+            username = str(item.get("username") or "")
+            password = item.get("password")
+            if not username or password in (None, ""):
+                continue
+            entries.append(
+                {
+                    "id": str(item.get("id") or f"cred_{index}"),
+                    "username": username,
+                    "password": str(password),
+                }
+            )
+        return entries
+    username = scope.get("username")
+    password = scope.get("password")
+    if username and password not in (None, ""):
+        return [{"id": "legacy", "username": str(username), "password": str(password)}]
+    return []
+
+
+def _redact_scope_credentials(scope: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"id": entry["id"], "username": entry["username"], "has_password": True}
+        for entry in scope_credential_entries(scope)
+    ]
+
+
+def _scope_defines_credentials(scope: dict[str, Any]) -> bool:
+    return "credentials" in scope or bool(scope.get("username")) or scope.get("password") not in (None, "")
+
+
+def _new_credential_id(used_ids: set[str]) -> str:
+    while True:
+        candidate = f"cred_{secrets.token_hex(6)}"
+        if candidate not in used_ids:
+            used_ids.add(candidate)
+            return candidate
+
+
+def _resolve_credentials_patch(
+    existing_scope: dict[str, Any],
+    raw_entries: list[dict[str, Any]],
+) -> list[dict[str, str]]:
+    existing_entries = scope_credential_entries(existing_scope)
+    existing_by_id = {entry["id"]: entry for entry in existing_entries}
+    used_ids = set(existing_by_id)
+    seen_input_ids: set[str] = set()
+    result: list[dict[str, str]] = []
+    for item in raw_entries:
+        if not isinstance(item, dict):
+            continue
+        cred_id = item.get("id")
+        username = str(item.get("username") or "").strip()
+        password = item.get("password")
+        if not username:
+            raise AppError("group.invalid_credentials", params={"reason": "username_required"})
+        if cred_id:
+            cred_id = str(cred_id)
+            if cred_id in seen_input_ids:
+                raise AppError("group.invalid_credentials", params={"reason": "duplicate_credential"})
+            seen_input_ids.add(cred_id)
+            existing = existing_by_id.get(cred_id)
+            if existing is None:
+                raise AppError("group.invalid_credentials", params={"reason": "credential_not_found"})
+            resolved_password = str(password) if password not in (None, "") else existing.get("password")
+            if resolved_password in (None, ""):
+                raise AppError("group.invalid_credentials", params={"reason": "password_required"})
+            result.append({"id": existing["id"], "username": username, "password": str(resolved_password)})
+            continue
+        if password in (None, ""):
+            raise AppError("group.invalid_credentials", params={"reason": "password_required"})
+        result.append({"id": _new_credential_id(used_ids), "username": username, "password": str(password)})
+    return result
+
+
+def _set_scope_credentials(scope: dict[str, Any], entries: list[dict[str, str]]) -> None:
+    if entries:
+        scope["credentials"] = entries
+        scope["username"] = entries[0]["username"]
+        scope["password"] = entries[0]["password"]
+    else:
+        scope.pop("credentials", None)
+        scope.pop("username", None)
+        scope.pop("password", None)
+
+
+def _apply_legacy_secret_patch(scope: dict[str, Any], patch: dict[str, Any]) -> None:
+    explicit = isinstance(scope.get("credentials"), list)
+    if not explicit:
+        if "username" in patch:
+            scope["username"] = patch["username"]
+        if patch.get("password") is not None:
+            scope["password"] = patch["password"]
+        if patch.get("clear_password"):
+            scope.pop("password", None)
+        return
+    entries = scope_credential_entries(scope)
+    if patch.get("clear_password"):
+        if entries:
+            entries.pop(0)
+    elif entries and ("username" in patch or patch.get("password") is not None):
+        if "username" in patch:
+            entries[0]["username"] = str(patch["username"] or "")
+        if patch.get("password") is not None:
+            entries[0]["password"] = str(patch["password"])
+    _set_scope_credentials(scope, entries)
+
+
 def redact_group_for_api(name: str, group: dict[str, Any]) -> dict[str, Any]:
     vars_ = group.get("vars") or {}
     if not isinstance(vars_, dict):
@@ -460,17 +642,23 @@ def redact_group_for_api(name: str, group: dict[str, Any]) -> dict[str, Any]:
             scope_vars = scope.get("vars") or {}
             if not isinstance(scope_vars, dict):
                 scope_vars = {}
+            credentials = _redact_scope_credentials(scope)
             model_result[model_name] = {
                 "username": scope.get("username"),
                 "has_password": bool(scope.get("password")),
                 "has_enable": bool(scope_vars.get("enable")),
+                "credentials": credentials,
+                "credential_count": len(credentials),
                 "vars": {key: value for key, value in scope_vars.items() if key != "enable"},
             }
+    credentials = _redact_scope_credentials(group)
     return {
         "name": name,
         "username": group.get("username"),
         "has_password": bool(group.get("password")),
         "has_enable": bool(vars_.get("enable")),
+        "credentials": credentials,
+        "credential_count": len(credentials),
         "vars": visible_vars,
         "models": model_result,
     }
@@ -478,13 +666,10 @@ def redact_group_for_api(name: str, group: dict[str, Any]) -> dict[str, Any]:
 
 def apply_group_patch(existing: dict[str, Any], patch: dict[str, Any], *, is_create: bool = False) -> dict[str, Any]:
     group = copy.deepcopy(existing) if not is_create else {}
-    for field in ("username",):
-        if field in patch:
-            group[field] = patch[field]
-    if patch.get("password") is not None:
-        group["password"] = patch["password"]
-    if patch.get("clear_password"):
-        group.pop("password", None)
+    if "credentials" in patch and patch["credentials"] is not None:
+        _set_scope_credentials(group, _resolve_credentials_patch(group, patch.get("credentials") or []))
+    else:
+        _apply_legacy_secret_patch(group, patch)
     vars_ = group.setdefault("vars", {})
     if not isinstance(vars_, dict):
         vars_ = {}
@@ -510,12 +695,13 @@ def apply_group_patch(existing: dict[str, Any], patch: dict[str, Any], *, is_cre
                 existing_models.pop(model_name, None)
                 continue
             scope = copy.deepcopy(existing_models.get(model_name) or {})
-            if "username" in model_patch:
-                scope["username"] = model_patch["username"]
-            if "password" in model_patch and model_patch["password"] is not None:
-                scope["password"] = model_patch["password"]
-            if model_patch.get("clear_password"):
-                scope.pop("password", None)
+            if "credentials" in model_patch and model_patch["credentials"] is not None:
+                _set_scope_credentials(
+                    scope,
+                    _resolve_credentials_patch(scope, model_patch.get("credentials") or []),
+                )
+            else:
+                _apply_legacy_secret_patch(scope, model_patch)
             scope_vars = scope.setdefault("vars", {})
             if not isinstance(scope_vars, dict):
                 scope_vars = {}

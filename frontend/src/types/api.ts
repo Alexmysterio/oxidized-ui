@@ -311,15 +311,35 @@ export interface NodeDiff extends DiffResult {
   to: { oid: string; time: string | null };
 }
 
+export interface GroupCredential {
+  id: string;
+  username: string;
+  has_password: boolean;
+}
+
+export interface GroupCredentialInput {
+  id?: string;
+  username: string;
+  password?: string | null;
+}
+
 export interface GroupModelOverride {
   username?: string | null;
   has_password?: boolean;
   has_enable?: boolean;
+  credentials?: GroupCredential[];
+  credential_count?: number;
   vars?: Record<string, unknown>;
+}
+
+export interface GroupModelInput {
+  username?: string | null;
   password?: string | null;
   clear_password?: boolean;
+  credentials?: GroupCredentialInput[];
   enable?: string | null;
   clear_enable?: boolean;
+  vars?: Record<string, unknown>;
   remove?: boolean;
 }
 
@@ -329,6 +349,8 @@ export interface Group {
   username: string | null;
   has_password: boolean;
   has_enable: boolean;
+  credentials?: GroupCredential[];
+  credential_count?: number;
   vars: Record<string, unknown>;
   models: Record<string, GroupModelOverride>;
   state: "applied" | "draft";
@@ -349,10 +371,11 @@ export interface GroupInput {
   username?: string | null;
   password?: string | null;
   clear_password?: boolean;
+  credentials?: GroupCredentialInput[];
   enable?: string | null;
   clear_enable?: boolean;
   vars?: Record<string, unknown>;
-  models?: Record<string, GroupModelOverride>;
+  models?: Record<string, GroupModelInput>;
 }
 
 export interface Revision {

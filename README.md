@@ -123,6 +123,9 @@ office, or a trusted internal network.
 - Golden-config compliance per group or model with line-level diffs.
 - Golden version pinning per node, with a badge and one-click diff against the
   current version.
+- Ordered fallback credentials per group and per model override. When a node
+  rejects the active credential, the console rotates that node to the next
+  pair, reloads Oxidized and retries it automatically.
 - Group-scoped operators, saved filters and favorite nodes.
 - Manual and scheduled backups with a persistent, cancellable job queue.
 - Per-site backups from the site card or the map popup.
@@ -505,6 +508,11 @@ services:
   detail shows effective connection values and where each one comes from: node,
   group model, group, model, or global configuration. The configuration tab warns
   about empty, truncated or command-error output.
+- **Groups:** share one or several ordered username/password pairs, including
+  per-model overrides. Credentials are tried in order; when Oxidized reports an
+  authentication failure the console moves that node to the next pair, reloads
+  the source and requeues it. The working pair is remembered per node until the
+  list changes or all pairs fail.
 - **Sites:** grouped inventory, site coordinates, owner/contact/notes, last review,
   per-site backup and an OpenStreetMap map whose popup lists every node.
 - **Configuration:** validate YAML, preflight, diff, apply, health check, and
@@ -955,6 +963,18 @@ exponential backoff (initial delay and maximum attempts are configured in
 exhausted the retry loop stops and, if a channel subscribes to
 `backup.retry_exhausted`, a notification is sent. Nodes inside a maintenance
 window are skipped.
+
+### Group credential fallback
+
+Groups can define an ordered list of username/password pairs (and model
+overrides can define their own list). The active pair is served to Oxidized per
+node. If a backup fails with an authentication error, the console selects the
+next pair for that node, records `node.credential_rotated` in the audit log,
+reloads Oxidized and queues the node again. **Test connection** tries the same
+ordered list. When every pair has failed, the node returns to the first pair for
+the next scheduled run instead of looping immediately. Changing or reordering a
+group's list resets the remembered index. The fallback is driven from Oxidized's
+authentication failure logs, so keep container log access enabled.
 
 ---
 

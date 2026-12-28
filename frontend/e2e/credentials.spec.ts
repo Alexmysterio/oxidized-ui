@@ -90,12 +90,27 @@ function makeNode(overrides: Record<string, unknown> = {}) {
 const groupFixture = {
   name: "core",
   node_count: 1,
-  username: "group-user",
-  has_password: false,
+  username: "primary",
+  has_password: true,
+  credential_count: 2,
+  credentials: [
+    { id: "cred-1", username: "primary", has_password: true },
+    { id: "cred-2", username: "backup", has_password: true },
+  ],
   has_enable: false,
   vars: {},
   models: {
-    ios: { username: "ios-user", has_password: false, has_enable: false, vars: {} },
+    ios: {
+      username: "ios-primary",
+      has_password: true,
+      has_enable: false,
+      credential_count: 2,
+      credentials: [
+        { id: "model-1", username: "ios-primary", has_password: true },
+        { id: "model-2", username: "ios-backup", has_password: true },
+      ],
+      vars: {},
+    },
   },
   state: "applied",
   draft: false,
@@ -306,7 +321,7 @@ test("node edit keeps keep/replace/clear controls for own secrets", async ({ pag
   });
 });
 
-test("group edit shows and submits password and enable inputs when group and overrides have no own secrets", async ({ page }) => {
+test("group edit reorders and submits multiple credentials per group and model", async ({ page }) => {
   let payload: Record<string, unknown> | null = null;
   await page.route("**/api/**", async (route) => {
     const request = route.request();
@@ -319,7 +334,7 @@ test("group edit shows and submits password and enable inputs when group and ove
         json: {
           revision_id: 2,
           requires_admin_apply: true,
-          group: { ...groupFixture, has_password: true, has_enable: true },
+          group: { ...groupFixture, has_enable: true },
         },
       });
     }
@@ -349,34 +364,56 @@ test("group edit shows and submits password and enable inputs when group and ove
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
 
-  const passwordInputs = dialog.locator('input[aria-label="Contraseña compartida"]');
-  const enableInputs = dialog.locator('input[aria-label="Enable compartido"]');
-  await expect(passwordInputs).toHaveCount(2);
-  await expect(enableInputs).toHaveCount(2);
-  await expect(passwordInputs.first()).toBeVisible();
-  await expect(passwordInputs.last()).toBeVisible();
-  await expect(enableInputs.first()).toBeVisible();
-  await expect(enableInputs.last()).toBeVisible();
+  const groupCredentials = dialog.getByRole("group", { name: "Credenciales compartidas" });
+  const overrideCredentials = dialog.getByRole("group", { name: "Credenciales por modelo 1" });
+  await expect(groupCredentials.getByLabel("Usuario 1", { exact: true })).toHaveValue("primary");
+  await expect(groupCredentials.getByLabel("Usuario 2", { exact: true })).toHaveValue("backup");
+  await expect(groupCredentials.getByLabel("Contraseña 1", { exact: true })).toHaveAttribute(
+    "placeholder",
+    "Dejar vacío para mantener la actual",
+  );
+  await expect(overrideCredentials.getByLabel("Usuario 1", { exact: true })).toHaveValue("ios-primary");
+  await expect(overrideCredentials.getByLabel("Usuario 2", { exact: true })).toHaveValue("ios-backup");
 
-  await passwordInputs.nth(0).fill("GroupPassword9!");
-  await enableInputs.nth(0).fill("GroupEnable9!");
-  await passwordInputs.nth(1).fill("OverridePassword9!");
-  await enableInputs.nth(1).fill("OverrideEnable9!");
+  await groupCredentials.getByRole("button", { name: "Bajar credencial" }).first().click();
+  await expect(groupCredentials.getByLabel("Usuario 1", { exact: true })).toHaveValue("backup");
+  await expect(groupCredentials.getByLabel("Usuario 2", { exact: true })).toHaveValue("primary");
+
+  await overrideCredentials.getByRole("button", { name: "Subir credencial" }).last().click();
+  await expect(overrideCredentials.getByLabel("Usuario 1", { exact: true })).toHaveValue("ios-backup");
+  await expect(overrideCredentials.getByLabel("Usuario 2", { exact: true })).toHaveValue("ios-primary");
+
+  await groupCredentials.getByLabel("Contraseña 2", { exact: true }).fill("NewPrimaryPass9!");
+  await groupCredentials.getByRole("button", { name: "Añadir usuario/contraseña" }).click();
+  await groupCredentials.getByLabel("Usuario 3", { exact: true }).fill("third");
+  await groupCredentials.getByLabel("Contraseña 3", { exact: true }).fill("ThirdPassword9!");
+
+  const enableInputs = dialog.locator('input[aria-label="Enable compartido"]');
+  await expect(enableInputs).toHaveCount(2);
+  await enableInputs.first().fill("GroupEnable9!");
+  await enableInputs.last().fill("OverrideEnable9!");
   await dialog.getByRole("button", { name: "Guardar borrador" }).click();
 
   await expect(dialog).toHaveCount(0);
   expect(payload).toMatchObject({
-    password: "GroupPassword9!",
+    credentials: [
+      { id: "cred-2", username: "backup" },
+      { id: "cred-1", username: "primary", password: "NewPrimaryPass9!" },
+      { username: "third", password: "ThirdPassword9!" },
+    ],
     enable: "GroupEnable9!",
-    clear_password: false,
     clear_enable: false,
     models: {
       ios: {
-        password: "OverridePassword9!",
+        credentials: [
+          { id: "model-2", username: "ios-backup" },
+          { id: "model-1", username: "ios-primary" },
+        ],
         enable: "OverrideEnable9!",
-        clear_password: false,
         clear_enable: false,
       },
     },
   });
+  expect(payload).not.toHaveProperty("password");
+  expect(payload).not.toHaveProperty("clear_password");
 });

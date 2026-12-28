@@ -47,6 +47,7 @@
   "config.apply_scheduled",
   "config.apply_schedule_cancelled",
   "node.connection_tested",
+  "node.credential_rotated",
   "node.ping_tested",
   "job.cancelled",
   "auth.token_created",

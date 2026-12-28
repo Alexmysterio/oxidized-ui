@@ -52,8 +52,10 @@ from app import (  # noqa: E402
     backup_service,
     config_alert_service,
     config_service,
+    credential_service,
     docker_api,
     log_service,
+    node_error_service,
     node_service,
     reconciliation_service,
     search_service,
@@ -193,6 +195,8 @@ def fake_clients(monkeypatch):
     monkeypatch.setattr(config_service, "docker_client_for", lambda db=None: docker)
     monkeypatch.setattr(config_service, "oxidized_client_for", lambda db=None: oxidized)
     monkeypatch.setattr(docker_api, "client_for", lambda db=None: docker)
+    monkeypatch.setattr(node_error_service, "client_for", lambda db=None: docker)
+    monkeypatch.setattr(credential_service, "oxidized_client_for", lambda db=None: oxidized)
     monkeypatch.setattr(status_router, "docker_client_for", lambda db=None: docker)
     monkeypatch.setattr(status_router, "oxidized_client_for", lambda db=None: oxidized)
     monkeypatch.setattr(system_router, "docker_client_for", lambda db=None: docker)

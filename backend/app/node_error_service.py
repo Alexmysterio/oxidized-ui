@@ -107,6 +107,25 @@ def _crash_detail(db: Session, node: Node) -> dict[str, Any] | None:
     return _read_crash(existing[0][1])
 
 
+def latest_error_from_lines(lines: list[Any], node: Any) -> dict[str, Any] | None:
+    for line in reversed(lines):
+        match = JOB_ERROR_RE.search(line.text)
+        if match is None:
+            continue
+        if match.group("job") != node.name and match.group("address") != node.address:
+            continue
+        code, params = _classify(match.group("class"), match.group("message"))
+        return {
+            "code": code,
+            "params": params,
+            "error_class": match.group("class"),
+            "at": _timestamp(line.timestamp),
+            "crash": None,
+            "message": match.group("message"),
+        }
+    return None
+
+
 def latest_error(db: Session, node: Node) -> dict[str, Any] | None:
     """Read the latest Oxidized node exception from the container log.
 
@@ -116,23 +135,10 @@ def latest_error(db: Session, node: Node) -> dict[str, Any] | None:
     """
 
     lines = client_for(db).log_snapshot(tail=2000)
-    for line in reversed(lines):
-        match = JOB_ERROR_RE.search(line.text)
-        if match is None:
-            continue
-        if match.group("job") != node.name and match.group("address") != node.address:
-            continue
-        code, params = _classify(match.group("class"), match.group("message"))
-        crash = (
-            _crash_detail(db, node)
-            if code == "node.crash" or "crash" in match.group("message").casefold()
-            else None
-        )
-        return {
-            "code": code,
-            "params": params,
-            "error_class": match.group("class"),
-            "at": _timestamp(line.timestamp),
-            "crash": crash,
-        }
-    return None
+    result = latest_error_from_lines(lines, node)
+    if result is None:
+        return None
+    message = str(result.pop("message", ""))
+    if result["code"] == "node.crash" or "crash" in message.casefold():
+        result["crash"] = _crash_detail(db, node)
+    return result

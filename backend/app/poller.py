@@ -142,6 +142,12 @@ def refresh_status(db: Session) -> int:
         return 0
     apply_live_nodes(db, live_nodes)
     try:
+        from .credential_service import process_credential_fallbacks
+
+        process_credential_fallbacks(db, live_nodes)
+    except Exception:  # noqa: BLE001 - credential fallback must not stop status polling
+        logger.exception("Credential fallback processing failed")
+    try:
         detect_config_changes(db, live_nodes)
     except Exception:  # noqa: BLE001 - change detection must not stop status polling
         logger.exception("Configuration change detection failed")

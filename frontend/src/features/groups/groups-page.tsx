@@ -49,45 +49,47 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import {
+  CredentialsEditor,
+  credentialRowsFromApi,
+  credentialsPayload,
+  newCredentialRow,
+  type CredentialRow,
+} from "@/features/groups/credentials-editor";
 import { usePageTitle } from "@/hooks/use-app";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { errorMessage, notifyError } from "@/lib/errors";
 import { groupSchema } from "@/lib/validation";
-import type { CatalogVar, Group, GroupInput, GroupModelOverride } from "@/types/api";
+import type { CatalogVar, Group, GroupInput, GroupModelInput, GroupModelOverride } from "@/types/api";
 
 type SecretMode = "keep" | "replace" | "clear";
 
 interface GroupFormValues {
   name: string;
-  username: string;
 }
 
 interface OverrideRow {
   id: number;
   name: string;
-  username: string;
-  password: string;
+  credentials: CredentialRow[];
   enable: string;
-  passwordMode: SecretMode;
   enableMode: SecretMode;
-  hasPassword: boolean;
   hasEnable: boolean;
   vars: Record<string, unknown>;
 }
 
 function overrideRow(name: string, override: GroupModelOverride, index: number, id = index): OverrideRow {
-  const hasPassword = Boolean(override.has_password);
   const hasEnable = Boolean(override.has_enable);
   return {
     id,
     name,
-    username: override.username ?? "",
-    password: "",
+    credentials: credentialRowsFromApi(override.credentials, {
+      username: override.username,
+      has_password: override.has_password,
+    }),
     enable: "",
-    passwordMode: hasPassword ? "keep" : "replace",
     enableMode: hasEnable ? "keep" : "replace",
-    hasPassword,
     hasEnable,
     vars: override.vars ?? {},
   };
@@ -151,65 +153,84 @@ function GroupFormDialog({
 }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const [passwordMode, setPasswordMode] = useState<SecretMode>(group?.has_password ? "keep" : "replace");
   const [enableMode, setEnableMode] = useState<SecretMode>(group?.has_enable ? "keep" : "replace");
-  const [password, setPassword] = useState("");
+  const [credentials, setCredentials] = useState<CredentialRow[]>(() =>
+    group
+      ? credentialRowsFromApi(group.credentials, { username: group.username, has_password: group.has_password })
+      : [newCredentialRow()],
+  );
   const [enable, setEnable] = useState("");
   const [vars, setVars] = useState<Record<string, unknown>>(group?.vars ?? {});
   const [overrides, setOverrides] = useState<OverrideRow[]>(() =>
     Object.entries(group?.models ?? {}).map(([name, override], index) => overrideRow(name, override, index)),
   );
+  const [credentialError, setCredentialError] = useState<string | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [removedModels, setRemovedModels] = useState<string[]>([]);
 
   const form = useForm<GroupFormValues>({
     resolver: zodResolver(groupSchema(t)) as never,
-    defaultValues: { name: group?.name ?? "", username: group?.username ?? "" },
+    defaultValues: { name: group?.name ?? "" },
   });
 
   useEffect(() => {
-    form.reset({ name: group?.name ?? "", username: group?.username ?? "" });
-    setPasswordMode(group?.has_password ? "keep" : "replace");
+    form.reset({ name: group?.name ?? "" });
     setEnableMode(group?.has_enable ? "keep" : "replace");
+    setCredentials(
+      group
+        ? credentialRowsFromApi(group.credentials, { username: group.username, has_password: group.has_password })
+        : [newCredentialRow()],
+    );
     setVars(group?.vars ?? {});
     setOverrides(
       Object.entries(group?.models ?? {}).map(([name, override], index) => overrideRow(name, override, index)),
     );
-    setPassword("");
     setEnable("");
+    setCredentialError(null);
     setRemovedModels([]);
     setServerError(null);
   }, [group, form, open]);
 
   const submit = form.handleSubmit(async (values) => {
+    const credentialPayload = credentialsPayload(credentials);
+    if (credentialPayload === null) {
+      setCredentialError(t("groups.credentialRequired"));
+      return;
+    }
+    const modelPayload: Record<string, GroupModelInput> = {};
+    let invalidOverride = false;
+    for (const override of overrides) {
+      if (!override.name.trim()) continue;
+      const overrideCredentials = credentialsPayload(override.credentials);
+      if (overrideCredentials === null) {
+        invalidOverride = true;
+        break;
+      }
+      const overrideEnableMode = override.hasEnable ? override.enableMode : "replace";
+      modelPayload[override.name.trim()] = {
+        credentials: overrideCredentials,
+        vars: override.vars,
+        clear_enable: overrideEnableMode === "clear",
+        ...(overrideEnableMode === "replace" && override.enable ? { enable: override.enable } : {}),
+      };
+    }
+    if (invalidOverride) {
+      setCredentialError(t("groups.credentialRequired"));
+      return;
+    }
+    setCredentialError(null);
     setServerError(null);
     setSubmitting(true);
     try {
-      const modelPayload: Record<string, GroupModelOverride> = {};
-      overrides.forEach((override) => {
-        if (!override.name.trim()) return;
-        const overridePasswordMode = override.hasPassword ? override.passwordMode : "replace";
-        const overrideEnableMode = override.hasEnable ? override.enableMode : "replace";
-        modelPayload[override.name.trim()] = {
-          username: override.username.trim() || null,
-          vars: override.vars,
-          clear_password: overridePasswordMode === "clear",
-          clear_enable: overrideEnableMode === "clear",
-          ...(overridePasswordMode === "replace" && override.password ? { password: override.password } : {}),
-          ...(overrideEnableMode === "replace" && override.enable ? { enable: override.enable } : {}),
-        };
-      });
       removedModels.forEach((modelName) => {
         modelPayload[modelName] = { remove: true };
       });
       const payload: GroupInput = {
-        username: values.username.trim() || null,
+        credentials: credentialPayload,
         vars,
         models: modelPayload,
-        clear_password: passwordMode === "clear",
         clear_enable: enableMode === "clear",
-        ...(passwordMode === "replace" && password ? { password } : {}),
         ...(enableMode === "replace" && enable ? { enable } : {}),
       };
       if (group) {
@@ -243,24 +264,17 @@ function GroupFormDialog({
               {serverError}
             </div>
           ) : null}
+          {credentialError ? (
+            <p role="alert" className="rounded-md border border-destructive/20 bg-destructive/5 p-3 text-xs text-destructive">
+              {credentialError}
+            </p>
+          ) : null}
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-2">
               <Label htmlFor="group-name">{t("groups.groupName")}</Label>
               <Input id="group-name" disabled={Boolean(group)} autoFocus={!group} {...form.register("name")} />
               {form.formState.errors.name ? <p className="text-xs text-destructive">{form.formState.errors.name.message}</p> : null}
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="group-username">{t("groups.username")}</Label>
-              <Input id="group-username" autoComplete="off" {...form.register("username")} />
-            </div>
-            <SecretField
-              label={t("groups.password")}
-              existing={Boolean(group?.has_password)}
-              mode={passwordMode}
-              setMode={setPasswordMode}
-              value={password}
-              setValue={setPassword}
-            />
             <SecretField
               label={t("groups.enable")}
               existing={Boolean(group?.has_enable)}
@@ -270,6 +284,15 @@ function GroupFormDialog({
               setValue={setEnable}
             />
           </div>
+          <CredentialsEditor
+            rows={credentials}
+            onChange={setCredentials}
+            title={t("groups.sharedCredentials")}
+            help={t("groups.credentialsHelp")}
+            addLabel={t("groups.addCredential")}
+            emptyLabel={t("groups.noCredentials")}
+            idPrefix="group"
+          />
 
           <div className="space-y-2 border-t pt-5">
             <div>
@@ -301,12 +324,9 @@ function GroupFormDialog({
                     {
                       id: Date.now(),
                       name: "",
-                      username: "",
-                      password: "",
+                      credentials: [newCredentialRow()],
                       enable: "",
-                      passwordMode: "replace",
                       enableMode: "replace",
-                      hasPassword: false,
                       hasEnable: false,
                       vars: {},
                     },
@@ -321,7 +341,7 @@ function GroupFormDialog({
               <p className="rounded-md border border-dashed px-3 py-4 text-xs text-muted-foreground">{t("groups.noModels")}</p>
             ) : (
               <div className="space-y-3">
-                {overrides.map((override) => (
+                {overrides.map((override, overrideIndex) => (
                   <div key={override.id} className="rounded-lg border bg-muted/15 p-3">
                     <div className="mb-3 flex items-end gap-2">
                       <div className="min-w-0 flex-1 space-y-1">
@@ -356,87 +376,53 @@ function GroupFormDialog({
                         <X />
                       </Button>
                     </div>
-                    <div className="grid gap-3 sm:grid-cols-3">
-                      <div className="space-y-1">
-                        <Label>{t("groups.username")}</Label>
-                        <Input
-                          value={override.username}
-                          onChange={(event) =>
+                    <CredentialsEditor
+                      rows={override.credentials}
+                      onChange={(nextCredentials) =>
+                        setOverrides((current) =>
+                          current.map((item) =>
+                            item.id === override.id ? { ...item, credentials: nextCredentials } : item,
+                          ),
+                        )
+                      }
+                      addLabel={t("groups.addCredential")}
+                      emptyLabel={t("groups.noCredentials")}
+                      idPrefix={`override-${override.id}`}
+                      ariaLabel={`${t("groups.modelOverrides")} ${overrideIndex + 1}`}
+                    />
+                    <div className="mt-3 max-w-sm space-y-1">
+                      <Label>{t("groups.enable")}</Label>
+                      {override.hasEnable ? (
+                        <Select
+                          value={override.enableMode}
+                          onValueChange={(value) =>
                             setOverrides((current) =>
-                              current.map((item) => (item.id === override.id ? { ...item, username: event.target.value } : item)),
+                              current.map((item) =>
+                                item.id === override.id ? { ...item, enableMode: value as SecretMode } : item,
+                              ),
                             )
                           }
+                        >
+                          <SelectTrigger className="h-8 text-xs" aria-label={t("groups.enable")}><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="keep">{t("common.keep")}</SelectItem>
+                            <SelectItem value="replace">{t("common.replace")}</SelectItem>
+                            <SelectItem value="clear">{t("common.clear")}</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      ) : null}
+                      {!override.hasEnable || override.enableMode === "replace" ? (
+                        <PasswordInput
+                          value={override.enable}
+                          onChange={(event) =>
+                            setOverrides((current) =>
+                              current.map((item) => (item.id === override.id ? { ...item, enable: event.target.value } : item)),
+                            )
+                          }
+                          aria-label={t("groups.enable")}
                           className="h-8"
                         />
-                      </div>
-                      <div className="space-y-1">
-                        <Label>{t("groups.password")}</Label>
-                        {override.hasPassword ? (
-                          <Select
-                            value={override.passwordMode}
-                            onValueChange={(value) =>
-                              setOverrides((current) =>
-                                current.map((item) =>
-                                  item.id === override.id ? { ...item, passwordMode: value as SecretMode } : item,
-                                ),
-                              )
-                            }
-                          >
-                            <SelectTrigger className="h-8 text-xs" aria-label={t("groups.password")}><SelectValue /></SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="keep">{t("common.keep")}</SelectItem>
-                              <SelectItem value="replace">{t("common.replace")}</SelectItem>
-                              <SelectItem value="clear">{t("common.clear")}</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        ) : null}
-                        {!override.hasPassword || override.passwordMode === "replace" ? (
-                          <PasswordInput
-                            value={override.password}
-                            onChange={(event) =>
-                              setOverrides((current) =>
-                                current.map((item) => (item.id === override.id ? { ...item, password: event.target.value } : item)),
-                              )
-                            }
-                            aria-label={t("groups.password")}
-                            className="h-8"
-                          />
-                        ) : null}
-                      </div>
-                      <div className="space-y-1">
-                        <Label>{t("groups.enable")}</Label>
-                        {override.hasEnable ? (
-                          <Select
-                            value={override.enableMode}
-                            onValueChange={(value) =>
-                              setOverrides((current) =>
-                                current.map((item) =>
-                                  item.id === override.id ? { ...item, enableMode: value as SecretMode } : item,
-                                ),
-                              )
-                            }
-                          >
-                            <SelectTrigger className="h-8 text-xs" aria-label={t("groups.enable")}><SelectValue /></SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="keep">{t("common.keep")}</SelectItem>
-                              <SelectItem value="replace">{t("common.replace")}</SelectItem>
-                              <SelectItem value="clear">{t("common.clear")}</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        ) : null}
-                        {!override.hasEnable || override.enableMode === "replace" ? (
-                          <PasswordInput
-                            value={override.enable}
-                            onChange={(event) =>
-                              setOverrides((current) =>
-                                current.map((item) => (item.id === override.id ? { ...item, enable: event.target.value } : item)),
-                              )
-                            }
-                            aria-label={t("groups.enable")}
-                            className="h-8"
-                          />
-                        ) : null}
-                      </div>
+                      ) : null}
                     </div>
                     <div className="mt-3 space-y-1">
                       <Label>{t("groups.vars")}</Label>
@@ -598,7 +584,14 @@ export function GroupsPage() {
                   <TableCell className="font-mono text-xs">{group.node_count}</TableCell>
                   <TableCell className="hidden lg:table-cell">
                     <span className="flex flex-wrap gap-1">
-                      {group.has_password ? <Badge variant="success"><KeyRound />{t("groups.password")}</Badge> : null}
+                      {group.has_password ? (
+                        <Badge variant="success">
+                          <KeyRound />
+                          {(group.credential_count ?? group.credentials?.length ?? 0) > 1
+                            ? t("groups.credentialCount", { count: group.credential_count ?? group.credentials?.length ?? 0 })
+                            : t("groups.password")}
+                        </Badge>
+                      ) : null}
                       {group.has_enable ? <Badge variant="info"><LockKeyhole />{t("groups.enable")}</Badge> : null}
                       {!group.has_password && !group.has_enable ? <span className="text-xs text-muted-foreground">—</span> : null}
                     </span>
