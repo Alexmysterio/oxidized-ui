@@ -76,6 +76,23 @@ interface OverrideRow {
   vars: Record<string, unknown>;
 }
 
+function overrideRow(name: string, override: GroupModelOverride, index: number, id = index): OverrideRow {
+  const hasPassword = Boolean(override.has_password);
+  const hasEnable = Boolean(override.has_enable);
+  return {
+    id,
+    name,
+    username: override.username ?? "",
+    password: "",
+    enable: "",
+    passwordMode: hasPassword ? "keep" : "replace",
+    enableMode: hasEnable ? "keep" : "replace",
+    hasPassword,
+    hasEnable,
+    vars: override.vars ?? {},
+  };
+}
+
 function SecretField({
   label,
   existing,
@@ -92,12 +109,15 @@ function SecretField({
   setValue: (value: string) => void;
 }) {
   const { t } = useTranslation();
+  // Without an existing secret there is nothing to keep or clear, so always
+  // show the input to let the user set a value.
+  const activeMode = existing ? mode : "replace";
   return (
     <div className="space-y-2">
       <Label>{label}</Label>
       {existing ? (
         <Select value={mode} onValueChange={(next) => setMode(next as SecretMode)}>
-          <SelectTrigger className="h-8 text-xs">
+          <SelectTrigger className="h-8 text-xs" aria-label={label}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -107,9 +127,9 @@ function SecretField({
           </SelectContent>
         </Select>
       ) : null}
-      {mode === "replace" ? <PasswordInput value={value} onChange={(event) => setValue(event.target.value)} autoComplete="new-password" /> : null}
-      {mode === "keep" && existing ? <p className="rounded-md border bg-muted/30 px-3 py-2 font-mono text-xs text-muted-foreground">••••••••</p> : null}
-      {mode === "clear" && existing ? <p className="text-xs text-destructive">{t("common.clear")}</p> : null}
+      {activeMode === "replace" ? <PasswordInput value={value} onChange={(event) => setValue(event.target.value)} autoComplete="new-password" aria-label={label} /> : null}
+      {activeMode === "keep" && existing ? <p className="rounded-md border bg-muted/30 px-3 py-2 font-mono text-xs text-muted-foreground">••••••••</p> : null}
+      {activeMode === "clear" && existing ? <p className="text-xs text-destructive">{t("common.clear")}</p> : null}
     </div>
   );
 }
@@ -131,24 +151,13 @@ function GroupFormDialog({
 }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const [passwordMode, setPasswordMode] = useState<SecretMode>(group ? "keep" : "replace");
-  const [enableMode, setEnableMode] = useState<SecretMode>(group ? "keep" : "replace");
+  const [passwordMode, setPasswordMode] = useState<SecretMode>(group?.has_password ? "keep" : "replace");
+  const [enableMode, setEnableMode] = useState<SecretMode>(group?.has_enable ? "keep" : "replace");
   const [password, setPassword] = useState("");
   const [enable, setEnable] = useState("");
   const [vars, setVars] = useState<Record<string, unknown>>(group?.vars ?? {});
   const [overrides, setOverrides] = useState<OverrideRow[]>(() =>
-    Object.entries(group?.models ?? {}).map(([name, override], index) => ({
-      id: index,
-      name,
-      username: override.username ?? "",
-      password: "",
-      enable: "",
-      passwordMode: "keep",
-      enableMode: "keep",
-      hasPassword: Boolean(override.has_password),
-      hasEnable: Boolean(override.has_enable),
-      vars: override.vars ?? {},
-    })),
+    Object.entries(group?.models ?? {}).map(([name, override], index) => overrideRow(name, override, index)),
   );
   const [serverError, setServerError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -161,22 +170,11 @@ function GroupFormDialog({
 
   useEffect(() => {
     form.reset({ name: group?.name ?? "", username: group?.username ?? "" });
-    setPasswordMode(group ? "keep" : "replace");
-    setEnableMode(group ? "keep" : "replace");
+    setPasswordMode(group?.has_password ? "keep" : "replace");
+    setEnableMode(group?.has_enable ? "keep" : "replace");
     setVars(group?.vars ?? {});
     setOverrides(
-      Object.entries(group?.models ?? {}).map(([name, override], index) => ({
-        id: index,
-        name,
-        username: override.username ?? "",
-        password: "",
-        enable: "",
-        passwordMode: "keep",
-        enableMode: "keep",
-        hasPassword: Boolean(override.has_password),
-        hasEnable: Boolean(override.has_enable),
-        vars: override.vars ?? {},
-      })),
+      Object.entries(group?.models ?? {}).map(([name, override], index) => overrideRow(name, override, index)),
     );
     setPassword("");
     setEnable("");
@@ -191,13 +189,15 @@ function GroupFormDialog({
       const modelPayload: Record<string, GroupModelOverride> = {};
       overrides.forEach((override) => {
         if (!override.name.trim()) return;
+        const overridePasswordMode = override.hasPassword ? override.passwordMode : "replace";
+        const overrideEnableMode = override.hasEnable ? override.enableMode : "replace";
         modelPayload[override.name.trim()] = {
           username: override.username.trim() || null,
           vars: override.vars,
-          clear_password: override.passwordMode === "clear",
-          clear_enable: override.enableMode === "clear",
-          ...(override.passwordMode === "replace" && override.password ? { password: override.password } : {}),
-          ...(override.enableMode === "replace" && override.enable ? { enable: override.enable } : {}),
+          clear_password: overridePasswordMode === "clear",
+          clear_enable: overrideEnableMode === "clear",
+          ...(overridePasswordMode === "replace" && override.password ? { password: override.password } : {}),
+          ...(overrideEnableMode === "replace" && override.enable ? { enable: override.enable } : {}),
         };
       });
       removedModels.forEach((modelName) => {
@@ -382,7 +382,7 @@ function GroupFormDialog({
                               )
                             }
                           >
-                            <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                            <SelectTrigger className="h-8 text-xs" aria-label={t("groups.password")}><SelectValue /></SelectTrigger>
                             <SelectContent>
                               <SelectItem value="keep">{t("common.keep")}</SelectItem>
                               <SelectItem value="replace">{t("common.replace")}</SelectItem>
@@ -390,7 +390,7 @@ function GroupFormDialog({
                             </SelectContent>
                           </Select>
                         ) : null}
-                        {override.passwordMode === "replace" ? (
+                        {!override.hasPassword || override.passwordMode === "replace" ? (
                           <PasswordInput
                             value={override.password}
                             onChange={(event) =>
@@ -398,6 +398,7 @@ function GroupFormDialog({
                                 current.map((item) => (item.id === override.id ? { ...item, password: event.target.value } : item)),
                               )
                             }
+                            aria-label={t("groups.password")}
                             className="h-8"
                           />
                         ) : null}
@@ -415,7 +416,7 @@ function GroupFormDialog({
                               )
                             }
                           >
-                            <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                            <SelectTrigger className="h-8 text-xs" aria-label={t("groups.enable")}><SelectValue /></SelectTrigger>
                             <SelectContent>
                               <SelectItem value="keep">{t("common.keep")}</SelectItem>
                               <SelectItem value="replace">{t("common.replace")}</SelectItem>
@@ -423,7 +424,7 @@ function GroupFormDialog({
                             </SelectContent>
                           </Select>
                         ) : null}
-                        {override.enableMode === "replace" ? (
+                        {!override.hasEnable || override.enableMode === "replace" ? (
                           <PasswordInput
                             value={override.enable}
                             onChange={(event) =>
@@ -431,6 +432,7 @@ function GroupFormDialog({
                                 current.map((item) => (item.id === override.id ? { ...item, enable: event.target.value } : item)),
                               )
                             }
+                            aria-label={t("groups.enable")}
                             className="h-8"
                           />
                         ) : null}

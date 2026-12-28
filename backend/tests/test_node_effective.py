@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
@@ -206,3 +207,73 @@ def test_node_list_does_not_include_effective_values(client: TestClient, admin):
 
     body = admin.get("/api/nodes").json()
     assert "effective" not in body["items"][0]
+
+
+def test_node_can_override_and_release_group_inherited_password(client: TestClient, admin, fake_clients):
+    created_group = admin.post(
+        "/api/groups",
+        json={
+            "name": "core",
+            "username": "group-user",
+            "password": "group-password",
+            "enable": "group-enable",
+        },
+    )
+    assert created_group.status_code == 201, created_group.text
+    applied = admin.post(
+        "/api/config/apply",
+        json={"revision_id": created_group.json()["revision_id"], "restart": True},
+    )
+    assert applied.status_code == 202, applied.text
+    deadline = time.time() + 8
+    while True:
+        job = admin.get(f"/api/jobs/{applied.json()['id']}").json()
+        if job["status"] in {"succeeded", "failed"}:
+            break
+        assert time.time() < deadline
+        time.sleep(0.05)
+    assert job["status"] == "succeeded", job
+
+    created_node = admin.post(
+        "/api/nodes",
+        json=make_node(
+            name="inherited-node",
+            group_name="core",
+            password=None,
+            enable=None,
+        ),
+    )
+    assert created_node.status_code == 201, created_node.text
+    node_id = created_node.json()["node"]["id"]
+    assert created_node.json()["node"]["has_password"] is False
+    assert created_node.json()["node"]["has_enable"] is False
+
+    detail = admin.get(f"/api/nodes/{node_id}").json()
+    assert detail["effective"]["password"]["set"] is True
+    assert detail["effective"]["password"]["source"] == "group"
+    assert detail["effective"]["enable"]["set"] is True
+    assert detail["effective"]["enable"]["source"] == "group"
+
+    overridden = admin.patch(
+        f"/api/nodes/{node_id}",
+        json={"password": "node-password", "enable": "node-enable"},
+    )
+    assert overridden.status_code == 200, overridden.text
+    assert overridden.json()["node"]["has_password"] is True
+    assert overridden.json()["node"]["has_enable"] is True
+    detail = admin.get(f"/api/nodes/{node_id}").json()
+    assert detail["effective"]["password"] == {"set": True, "source": "node", "source_detail": None}
+    assert detail["effective"]["enable"] == {"set": True, "source": "node", "source_detail": None}
+
+    cleared = admin.patch(
+        f"/api/nodes/{node_id}",
+        json={"clear_password": True, "clear_enable": True},
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["node"]["has_password"] is False
+    assert cleared.json()["node"]["has_enable"] is False
+    detail = admin.get(f"/api/nodes/{node_id}").json()
+    assert detail["effective"]["password"]["set"] is True
+    assert detail["effective"]["password"]["source"] == "group"
+    assert detail["effective"]["enable"]["set"] is True
+    assert detail["effective"]["enable"]["source"] == "group"

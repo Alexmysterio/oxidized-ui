@@ -83,6 +83,9 @@ function SecretControl({
   disabled?: boolean;
 }) {
   const { t } = useTranslation();
+  // Without an own secret there is nothing to keep or clear, so always show
+  // the input to let the user set (or override an inherited) value.
+  const activeMode = hasSecret ? mode : "replace";
   return (
     <div className="space-y-2">
       <div className="space-y-0.5">
@@ -91,7 +94,7 @@ function SecretControl({
       </div>
       {hasSecret ? (
         <Select value={mode} onValueChange={(value) => setMode(value as SecretMode)} disabled={disabled}>
-          <SelectTrigger className="h-8 text-xs">
+          <SelectTrigger className="h-8 text-xs" aria-label={title}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -101,7 +104,7 @@ function SecretControl({
           </SelectContent>
         </Select>
       ) : null}
-      {mode === "replace" ? (
+      {activeMode === "replace" ? (
         <PasswordInput
           value={value}
           onChange={(event) => setValue(event.target.value)}
@@ -110,13 +113,13 @@ function SecretControl({
           aria-label={title}
         />
       ) : null}
-      {mode === "clear" ? (
+      {activeMode === "clear" ? (
         <p className="flex items-center gap-2 rounded-md border border-destructive/20 bg-destructive/5 px-3 py-2 text-xs text-destructive">
           <TriangleAlert className="h-3.5 w-3.5" />
           {modeLabels.clear}
         </p>
       ) : null}
-      {mode === "keep" && hasSecret ? (
+      {activeMode === "keep" && hasSecret ? (
         <p className="rounded-md border bg-muted/30 px-3 py-2 font-mono text-xs text-muted-foreground">••••••••••••</p>
       ) : null}
     </div>
@@ -152,8 +155,8 @@ function NodeForm({
   const queryClient = useQueryClient();
   const [vars, setVars] = useState<Record<string, unknown>>(node?.vars ?? {});
   const [tags, setTags] = useState<Record<string, unknown>>(node?.tags ?? {});
-  const [passwordMode, setPasswordMode] = useState<SecretMode>(node ? "keep" : "replace");
-  const [enableMode, setEnableMode] = useState<SecretMode>(node ? "keep" : "replace");
+  const [passwordMode, setPasswordMode] = useState<SecretMode>(node?.has_password ? "keep" : "replace");
+  const [enableMode, setEnableMode] = useState<SecretMode>(node?.has_enable ? "keep" : "replace");
   const [password, setPassword] = useState("");
   const [enable, setEnable] = useState("");
   const [trustFirstKey, setTrustFirstKey] = useState(false);
