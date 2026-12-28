@@ -248,6 +248,8 @@ def create_revision(
 def _strip_managed_from_external(data: dict[str, Any]) -> dict[str, Any]:
     import copy
 
+    from .config_model import MANAGED_CREDENTIAL_HOOK
+
     config = copy.deepcopy(data)
     source = config.get("source")
     if isinstance(source, dict):
@@ -262,6 +264,9 @@ def _strip_managed_from_external(data: dict[str, Any]) -> dict[str, Any]:
         if isinstance(web, dict):
             for key in ("load", "listen", "port", "url_prefix"):
                 web.pop(key, None)
+    hooks = config.get("hooks")
+    if isinstance(hooks, dict):
+        hooks.pop(MANAGED_CREDENTIAL_HOOK, None)
     for section in ("group_map", "model_map"):
         mapping = config.get(section)
         if isinstance(mapping, dict):
@@ -289,9 +294,30 @@ def bootstrap_configuration(db: Session) -> None:
     applied = get_applied_revision(db)
     existing = settings.config_file
     if applied is not None:
+        rendered = render_effective_config(revision_config(applied))
+        rendered_digest = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
         if not existing.exists():
-            _atomic_write_config(render_effective_config(revision_config(applied)))
-            state.active_file_sha256 = file_sha256(existing)
+            _atomic_write_config(rendered)
+            digest = file_sha256(existing)
+            state.active_file_sha256 = digest
+            applied.file_written_at = utcnow()
+            applied.file_written_sha256 = digest
+            applied.yaml_ciphertext = encrypt_text(rendered)
+            applied.yaml_sha256 = rendered_digest
+            db.commit()
+            return
+        current = file_sha256(existing)
+        if current and state.active_file_sha256 and current == state.active_file_sha256 and current != rendered_digest:
+            # Keep managed sections (internal source, managed hook, web
+            # extension) current after an application upgrade without
+            # overwriting files with external drift.
+            _atomic_write_config(rendered)
+            digest = file_sha256(existing)
+            state.active_file_sha256 = digest
+            applied.file_written_at = utcnow()
+            applied.file_written_sha256 = digest
+            applied.yaml_ciphertext = encrypt_text(rendered)
+            applied.yaml_sha256 = rendered_digest
             db.commit()
         return
 

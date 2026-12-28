@@ -717,24 +717,23 @@ def node_source_payload(db: Session) -> list[dict[str, Any]]:
             payload["group"] = node.group_name
         if node.input:
             payload["input"] = node.input
-        if node.username:
-            payload["username"] = node.username
-        password = decrypt_optional(node.password_ciphertext)
-        if password:
-            payload["password"] = password
-        if not node.username and not password:
-            selected = active_credential(
-                db,
-                node,
-                config,
-                groups,
-                state=credential_states.get(node.id),
-            )
-            if selected is not None:
-                scope, entry, _index = selected
-                if len(scope.entries) > 1:
-                    payload["username"] = entry["username"]
-                    payload["password"] = entry["password"]
+        selected = active_credential(
+            db,
+            node,
+            config,
+            groups,
+            state=credential_states.get(node.id),
+        )
+        if selected is not None and len(selected[0].entries) > 1:
+            _scope, entry, _index = selected
+            payload["username"] = entry["username"]
+            payload["password"] = entry["password"]
+        else:
+            if node.username:
+                payload["username"] = node.username
+            password = decrypt_optional(node.password_ciphertext)
+            if password:
+                payload["password"] = password
         enable = decrypt_optional(node.enable_ciphertext)
         vars_ = node_vars(node)
         vars_ = dict(vars_) if isinstance(vars_, dict) else {}

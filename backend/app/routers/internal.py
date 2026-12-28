@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hmac
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Form, Request, Response
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -35,3 +35,25 @@ def source_nodes(
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
     return rows
+
+
+@router.post("/credentials/failure")
+def credential_failure(
+    request: Request,
+    name: str = Form(default="", max_length=253),
+    status: str = Form(default="", max_length=32),
+    err_type: str = Form(default="", max_length=256),
+    err_reason: str = Form(default="", max_length=2048),
+    db: Session = Depends(get_db),
+):
+    _authorize(request)
+    from ..credential_service import handle_node_failure_hook
+
+    rotated = handle_node_failure_hook(
+        db,
+        name=name,
+        status=status,
+        err_type=err_type,
+        err_reason=err_reason,
+    )
+    return {"rotated": rotated}

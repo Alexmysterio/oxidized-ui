@@ -182,11 +182,13 @@ def effective_node_settings(db: Session, node: Node) -> dict[str, Any]:
         node_enable = decrypt_optional(node.enable_ciphertext)
     except Exception:  # noqa: BLE001 - a damaged secret must not hide the rest
         node_enable = None
-    if not node.username and not node_password:
-        selected = active_credential(db, node, config, groups)
-        if selected is not None:
-            scope, entry, _index = selected
-            if len(scope.entries) > 1:
+    effective_node = node
+    selected = active_credential(db, node, config, groups)
+    if selected is not None:
+        scope, entry, _index = selected
+        if len(scope.entries) > 1:
+            node_own_active = entry.get("id") == "node" and bool(node.username or node_password)
+            if not node_own_active:
                 groups = copy.deepcopy(groups)
                 if scope.source == "group_model":
                     group = groups.get(node.group_name)
@@ -200,8 +202,12 @@ def effective_node_settings(db: Session, node: Node) -> dict[str, Any]:
                     if isinstance(group, dict):
                         group["username"] = entry["username"]
                         group["password"] = entry["password"]
+                if node.username or node_password:
+                    effective_node = copy.copy(node)
+                    effective_node.username = None
+                    node_password = None
     return effective_settings(
-        node,
+        effective_node,
         config=config,
         groups=groups,
         node_password=node_password,

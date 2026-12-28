@@ -204,6 +204,7 @@ def create_app() -> FastAPI:
             and path.startswith("/api/")
             and not bearer_auth
             and not path.startswith("/api/hooks/")
+            and not path.startswith("/api/internal/")
         ):
             content_length = request.headers.get("content-length")
             if content_length:

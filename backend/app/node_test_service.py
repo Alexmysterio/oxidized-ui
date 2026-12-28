@@ -25,6 +25,9 @@ def _credential_candidates(
     config: dict[str, Any],
     groups: dict[str, Any],
 ) -> list[tuple[str, str]]:
+    scope = resolve_node_credential_scope(node, config, groups)
+    if scope is not None and len(scope.entries) > 1:
+        return [(entry["username"], entry["password"]) for entry in scope.entries]
     group = groups.get(node.group_name or "") or {}
     group = group if isinstance(group, dict) else {}
     override = (group.get("models") or {}).get(node.model) or {}
@@ -34,7 +37,6 @@ def _credential_candidates(
         username = node.username or override.get("username") or group.get("username") or config.get("username")
         password = node_password or override.get("password") or group.get("password") or config.get("password")
         return [(str(username), str(password))] if username and password else []
-    scope = resolve_node_credential_scope(node, config, groups)
     if scope is not None:
         return [(entry["username"], entry["password"]) for entry in scope.entries]
     username = override.get("username") or group.get("username") or config.get("username")

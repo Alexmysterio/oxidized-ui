@@ -510,10 +510,11 @@ services:
   about empty, truncated or command-error output.
 - **Groups:** share one or several ordered username/password pairs, each with an
   optional name/comment, including per-model overrides. Credentials are tried in
-  order; when Oxidized reports an authentication failure (including when a later
-  input such as telnet fails with another error in the same run) the console
-  moves that node to the next pair, reloads the source and requeues it. The
-  working pair is remembered per node until the list changes or all pairs fail.
+  order; a managed Oxidized `node_fail` hook notifies the console immediately on
+  an authentication failure (with a log-scanning fallback for multi-input runs),
+  and the console moves that node to the next pair, reloads the source and
+  requeues it. The working pair is remembered per node until the list changes or
+  all pairs fail.
 - **Sites:** grouped inventory, site coordinates, owner/contact/notes, last review,
   per-site backup and an OpenStreetMap map whose popup lists every node.
 - **Configuration:** validate YAML, preflight, diff, apply, health check, and
@@ -972,13 +973,15 @@ name/comment labels (and model overrides can define their own list). The active
 pair is served to Oxidized per node. If a backup fails with an authentication
 error, the console selects the next pair for that node, records
 `node.credential_rotated` in the audit log, reloads Oxidized and queues the node
-again. Detection looks for an authentication failure within the current run even
-if a later input (for example telnet) logs a different error afterwards.
-**Test connection** tries the same ordered list. When every pair has failed, the
-node returns to the first pair for the next scheduled run instead of looping
-immediately. Changing or reordering a group's list resets the remembered index.
-The fallback is driven from Oxidized's authentication failure logs, so keep
-container log access enabled.
+again. The generated Oxidized configuration includes a managed
+`oxidized_ui_credential_fallback` exec hook that fires on `node_fail` and calls
+the console immediately; the poller also scans recent Oxidized logs and finds an
+authentication failure even if a later input (for example telnet) logs a
+different error afterwards. **Test connection** tries the same ordered list, and
+when a node has its own credentials they are tried first before the group list.
+When every pair has failed, the node returns to the first pair for the next
+scheduled run instead of looping immediately. Changing or reordering a group's
+list resets the remembered index.
 
 ---
 

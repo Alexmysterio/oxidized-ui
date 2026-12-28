@@ -384,6 +384,152 @@ def test_credential_fallback_ignores_non_auth_failures(client: TestClient, admin
     assert fake_clients.oxidized.next_calls == []
 
 
+def test_internal_hook_rotates_immediately_and_poller_does_not_repeat(
+    client: TestClient, admin, fake_clients
+):
+    _create_group_with_fallback(admin)
+    _apply_draft(admin)
+    created = admin.post(
+        "/api/nodes",
+        json=make_node(
+            name="node-fallback",
+            group_name="core",
+            username=None,
+            password=None,
+            enable=None,
+        ),
+    )
+    assert created.status_code == 201, created.text
+    node_id = int(created.json()["node"]["id"])
+    finished = datetime(2026, 12, 28, 12, 28, 21, tzinfo=UTC)
+    live = _live_node("no_connection", finished)
+    fake_clients.oxidized.nodes = [live]
+    fake_clients.oxidized.reload_calls = 0
+    fake_clients.oxidized.next_calls.clear()
+    headers = {"X-Oxidized-Source-Token": settings.oxidized_source_token}
+
+    unauthorized = client.post("/api/internal/credentials/failure", data={"name": "node-fallback"})
+    assert unauthorized.status_code == 401
+    failed_hook = client.post(
+        "/api/internal/credentials/failure",
+        headers=headers,
+        data={
+            "name": "node-fallback",
+            "status": "no_connection",
+            "err_type": "Net::SSH::AuthenticationFailed",
+            "err_reason": "Authentication failed for user primary@10.20.0.11",
+        },
+    )
+    assert failed_hook.status_code == 200, failed_hook.text
+    assert failed_hook.json()["rotated"] == 1
+    assert fake_clients.oxidized.reload_calls == 1
+    assert fake_clients.oxidized.next_calls == ["node-fallback"]
+    with SessionLocal() as db:
+        state = db.get(NodeCredentialState, node_id)
+        assert state is not None
+        assert state.active_index == 1
+
+    source = client.get("/api/internal/source/nodes", headers=headers).json()
+    row = next(item for item in source if item["name"] == "node-fallback")
+    assert row["username"] == "backup"
+    assert row["password"] == "backup-pass"
+
+    # The poller may still see the same Oxidized failure event; it must not rotate twice.
+    with SessionLocal() as db:
+        assert credential_service.process_credential_fallbacks(db, [live]) == 0
+        state = db.get(NodeCredentialState, node_id)
+        assert state is not None
+        assert state.active_index == 1
+    assert fake_clients.oxidized.reload_calls == 1
+    assert fake_clients.oxidized.next_calls == ["node-fallback"]
+
+    # A fresh failure with the second credential exhausts the list and resets to the first.
+    second = _live_node("no_connection", finished + timedelta(seconds=20))
+    fake_clients.oxidized.nodes = [second]
+    failed_again = client.post(
+        "/api/internal/credentials/failure",
+        headers=headers,
+        data={
+            "name": "node-fallback",
+            "status": "no_connection",
+            "err_type": "Net::SSH::AuthenticationFailed",
+            "err_reason": "Authentication failed for user backup@10.20.0.11",
+        },
+    )
+    assert failed_again.status_code == 200, failed_again.text
+    assert failed_again.json()["rotated"] == 0
+    assert fake_clients.oxidized.reload_calls == 2
+    assert fake_clients.oxidized.next_calls == ["node-fallback"]
+    with SessionLocal() as db:
+        state = db.get(NodeCredentialState, node_id)
+        assert state is not None
+        assert state.active_index == 0
+        assert state.exhausted is True
+
+
+def test_managed_credential_hook_is_rendered_and_token_is_masked():
+    from app.config_model import credential_fallback_hook_cmd, default_config, render_effective_config
+
+    rendered = render_effective_config(default_config())
+    assert "oxidized_ui_credential_fallback" in rendered
+    assert "/api/internal/credentials/failure" in rendered
+    assert "events:" in rendered and "node_fail" in rendered
+    assert settings.oxidized_source_token in rendered
+    preview = render_effective_config(default_config(), preview=True)
+    assert settings.oxidized_source_token not in preview
+    assert "<managed-source-token>" in preview
+    cmd = credential_fallback_hook_cmd("tok$en")
+    assert '\\$en' in cmd
+
+
+def test_node_own_credentials_join_group_fallback_candidates(client: TestClient, admin, fake_clients):
+    _create_group_with_fallback(admin)
+    _apply_draft(admin)
+    created = admin.post(
+        "/api/nodes",
+        json=make_node(
+            name="node-fallback",
+            group_name="core",
+            username="admin",
+            password="node-old-password",
+            enable=None,
+        ),
+    )
+    assert created.status_code == 201, created.text
+    node_id = int(created.json()["node"]["id"])
+    headers = {"X-Oxidized-Source-Token": settings.oxidized_source_token}
+    source = client.get("/api/internal/source/nodes", headers=headers).json()
+    row = next(item for item in source if item["name"] == "node-fallback")
+    assert row["username"] == "admin"
+    assert row["password"] == "node-old-password"
+
+    with SessionLocal() as db:
+        node = db.get(Node, node_id)
+        assert node is not None
+        config = credential_service.applied_config(db)
+        scope = credential_service.resolve_node_credential_scope(node, config, config["groups"])
+        assert scope is not None
+        assert [entry["username"] for entry in scope.entries] == ["admin", "primary", "backup"]
+        assert [entry["password"] for entry in scope.entries] == [
+            "node-old-password",
+            "primary-pass",
+            "backup-pass",
+        ]
+        state = NodeCredentialState(
+            node_id=node.id,
+            fingerprint=credential_service.credentials_fingerprint(scope),
+            active_index=2,
+            exhausted=False,
+        )
+        db.add(state)
+        db.commit()
+
+    source = client.get("/api/internal/source/nodes", headers=headers).json()
+    row = next(item for item in source if item["name"] == "node-fallback")
+    assert row["username"] == "backup"
+    assert row["password"] == "backup-pass"
+
+
 def test_test_connection_tries_fallback_credentials(client: TestClient, admin, fake_clients, monkeypatch):
     _create_group_with_fallback(admin)
     _apply_draft(admin)

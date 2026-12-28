@@ -16,6 +16,7 @@ from .yaml_codec import REGEXP_MARKER, dump_yaml, parse_config_yaml
 
 MANAGED_SOURCE_KEYS = ("url", "headers", "map", "vars_map")
 MANAGED_EXTENSION_KEYS = ("load", "listen", "port", "url_prefix")
+MANAGED_CREDENTIAL_HOOK = "oxidized_ui_credential_fallback"
 REGEXP_RE = re.compile(r"^/(.*)/([imxouesn]*)$", re.DOTALL)
 TOP_LEVEL_SECRET_KEYS = ("password",)
 
@@ -254,6 +255,9 @@ def validate_config(raw: dict[str, Any]) -> dict[str, Any]:
             for key in MANAGED_EXTENSION_KEYS:
                 if key in web:
                     raise AppError("config.managed_key_modified", params={"key": f"extensions.oxidized-web.{key}"})
+    hooks = raw.get("hooks")
+    if isinstance(hooks, dict) and MANAGED_CREDENTIAL_HOOK in hooks:
+        raise AppError("config.managed_key_modified", params={"key": f"hooks.{MANAGED_CREDENTIAL_HOOK}"})
     try:
         model = ConfigModel.model_validate(raw)
     except Exception as exc:  # noqa: BLE001 - convert Pydantic errors into stable codes
@@ -429,6 +433,26 @@ def config_hash(config: dict[str, Any]) -> str:
     return hashlib.sha256(config_json(config).encode("utf-8")).hexdigest()
 
 
+def _shell_double_quote(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
+    return f'"{escaped}"'
+
+
+def credential_fallback_hook_cmd(token: str) -> str:
+    url = settings.ui_internal_url.rstrip("/") + "/api/internal/credentials/failure"
+    header = _shell_double_quote(f"X-Oxidized-Source-Token: {token}")
+    target = _shell_double_quote(url)
+    return (
+        "curl -fsS -m 15 -X POST "
+        f"-H {header} "
+        '--data-urlencode "name=$OX_NODE_NAME" '
+        '--data-urlencode "status=$OX_JOB_STATUS" '
+        '--data-urlencode "err_type=$OX_ERR_TYPE" '
+        '--data-urlencode "err_reason=$OX_ERR_REASON" '
+        f"{target}"
+    )
+
+
 def render_effective_config(config: dict[str, Any], *, preview: bool = False) -> str:
     effective = copy.deepcopy(config)
     source = effective.setdefault("source", {})
@@ -466,6 +490,17 @@ def render_effective_config(config: dict[str, Any], *, preview: bool = False) ->
     web["listen"] = "0.0.0.0"
     web["port"] = 8888
     web.pop("url_prefix", None)
+
+    hooks = effective.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        raise AppError("config.validation_failed", params={"reason": "hooks"})
+    hooks[MANAGED_CREDENTIAL_HOOK] = {
+        "type": "exec",
+        "events": ["node_fail"],
+        "async": True,
+        "timeout": 20,
+        "cmd": credential_fallback_hook_cmd(token),
+    }
 
     return dump_yaml(effective)
 
